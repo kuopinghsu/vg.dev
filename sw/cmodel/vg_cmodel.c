@@ -1086,13 +1086,15 @@ static void rasterize_band(struct vg_cmodel *cm, int ty,
             }
 
             /* Luminance conversion: for configs with luminance bits,
-             * convert paint color to linear luminance and replicate
-             * to R=G=B=L, matching RI's lLA_PRE blend path. */
+             * convert paint color to luminance. For sRGB surfaces the
+             * luminance is gamma-encoded (sRGB space) to match the RI's
+             * sLA storage; for linear surfaces it stays linear. */
             if (surf_lum > 0) {
                 float r_lin = surf_linear ? clampf(src.r) : srgb_to_linear(clampf(src.r));
                 float g_lin = surf_linear ? clampf(src.g) : srgb_to_linear(clampf(src.g));
                 float b_lin = surf_linear ? clampf(src.b) : srgb_to_linear(clampf(src.b));
                 float L = 0.2126f * r_lin + 0.7152f * g_lin + 0.0722f * b_lin;
+                if (!surf_linear) L = linear_to_srgb(L);
                 src.r = L;
                 src.g = L;
                 src.b = L;
@@ -1135,31 +1137,29 @@ static void rasterize_band(struct vg_cmodel *cm, int ty,
              * Color::blend which operates on premultiplied values. */
             RGBA_f r = blend_pixel(blend_mode, src, dst);
 
-            /* Anti-aliasing combine in linear-light space */
-            float r_lr = surf_linear ? clampf(r.r) : srgb_to_linear(clampf(r.r));
-            float r_lg = surf_linear ? clampf(r.g) : srgb_to_linear(clampf(r.g));
-            float r_lb = surf_linear ? clampf(r.b) : srgb_to_linear(clampf(r.b));
-            float d_lr = surf_linear ? clampf(dst.r) : srgb_to_linear(dst.r);
-            float d_lg = surf_linear ? clampf(dst.g) : srgb_to_linear(dst.g);
-            float d_lb = surf_linear ? clampf(dst.b) : srgb_to_linear(dst.b);
-
-            float o_lr = r_lr * coverage + d_lr * (1.f - coverage);
-            float o_lg = r_lg * coverage + d_lg * (1.f - coverage);
-            float o_lb = r_lb * coverage + d_lb * (1.f - coverage);
-            float o_a  = r.a  * coverage + dst.a * (1.f - coverage);
+            /* Anti-aliasing combine in premultiplied alpha space.
+             * Both r (blend result) and dst are premultiplied.  For sRGB
+             * surfaces the combine operates directly on premultiplied sRGB
+             * values (sRGB transfer functions do not apply to premultiplied
+             * data), matching the RI which stores premultiplied values and
+             * only un-premultiplies at vgReadPixels time. */
+            float o_r = clampf(r.r) * coverage + clampf(dst.r) * (1.f - coverage);
+            float o_g = clampf(r.g) * coverage + clampf(dst.g) * (1.f - coverage);
+            float o_b = clampf(r.b) * coverage + clampf(dst.b) * (1.f - coverage);
+            float o_a = r.a * coverage + dst.a * (1.f - coverage);
 
             /* For NONPRE surfaces, un-premultiply for storage.
              * For PRE surfaces, output stays premultiplied. */
             if (!surf_premul && o_a > 1e-6f) {
                 float ia = 1.f / o_a;
-                o_lr *= ia;
-                o_lg *= ia;
-                o_lb *= ia;
+                o_r *= ia;
+                o_g *= ia;
+                o_b *= ia;
             }
 
-            float out_r = surf_linear ? clampf(o_lr) : clampf(linear_to_srgb(o_lr));
-            float out_g = surf_linear ? clampf(o_lg) : clampf(linear_to_srgb(o_lg));
-            float out_b = surf_linear ? clampf(o_lb) : clampf(linear_to_srgb(o_lb));
+            float out_r = clampf(o_r);
+            float out_g = clampf(o_g);
+            float out_b = clampf(o_b);
             uint8_t r8 = (uint8_t)(out_r * 255.f + .5f);
             uint8_t g8 = (uint8_t)(out_g * 255.f + .5f);
             uint8_t b8 = (uint8_t)(out_b * 255.f + .5f);

@@ -445,10 +445,12 @@ static void load_matrix_to_cmodel(cm_ctx_t *ctx)
     float tx  = m[6];    /* col2,row0 */
     float ty  = m[7];    /* col2,row1 */
 
-    /* Apply Y-flip: y_cmodel = H - 1 - y_openvg.
-     * The cmodel stores the framebuffer with y=0 at the top, and the
-     * pixel reading functions use H-1-y for coordinate conversion.
-     * The RI doesn't flip, causing B10103 boundary mismatches. */
+    /* Apply Y-flip: y_cmodel = H - y_openvg.
+     * The cmodel stores the framebuffer with y=0 at the top.
+     * vgReadPixels uses cmodel_row = H - 1 - openvg_y for the
+     * read-back mapping.  The matrix TY = H - ty ensures that
+     * path-space y=0 maps to cmodel y=H (just below the top
+     * scanline), matching the RI's convention. */
     vg_cmodel_t cm = ctx->surface->cm;
     vg_cmodel_reg_write_f(cm, VG_REG_MATRIX_SX,  sx);
     vg_cmodel_reg_write_f(cm, VG_REG_MATRIX_SHX, shx);
