@@ -50,6 +50,14 @@ void vg_width_seen(const char *name, int line, int bits, s128 v);
 #define SIG(n, v) (v)
 #endif
 
+/* Trace points for the RTL tests: every finished edge list, every covered pixel. */
+#ifndef VG_SHAPE_HOOK
+#define VG_SHAPE_HOOK(c) ((void)0)
+#endif
+#ifndef VG_PIXEL_HOOK
+#define VG_PIXEL_HOOK(c, x, y, m, cov) ((void)0)
+#endif
+
 /* ---- number conversion -------------------------------------------------- */
 
 /* IEEE-754 single -> S.frac, round to nearest, saturate.  One shifter. */
@@ -296,7 +304,7 @@ static void ewa_setup(vgc_tex_t *t, int64_t u, int64_t v, int64_t w)
             n -= (int64_t)(((s128)p * t->m[6 + col]) >> VG_UF);
             n = w ? sat((s128)n * (1 << EF) / w, 63) : 0;
         } else n = (n + ((int64_t)1 << (MF - EF) >> 1)) >> (MF - EF);
-        n = n * 5 / 4;                                  /* pixel filter radius 1.25 */
+        n = sat(n, EF + 17) * 5 / 4;                    /* pixel filter radius 1.25 */
         d[i] = sat(n, EF + 15);
     }
     int64_t ax1 = d[0] * d[0] + d[1] * d[1], ax2 = d[2] * d[2] + d[3] * d[3];
@@ -503,8 +511,9 @@ static void grad_radial(const vg_core_t *c, int x, int y, int64_t *g, int64_t *r
         int64_t gx = c->g[i] >> S, gy = c->g[3 + i] >> S;                               /* d(px,py)/dx */
         int64_t gc = (int64_t)(((s128)gx * fy - (s128)gy * fx) >> VG_RF);
         s128 n = (s128)dx * gx + (s128)dy * gy - (s128)gc * cr;                         /* S.2RF */
-        int64_t t = (int64_t)(((s128)fx * gx + (s128)fy * gy) >> VG_RF) + sat(SIG(2 * VG_RF + 36, n) / s, VG_RF + 31);
-        t = sat(((s128)t * c->g_d) >> (2 * VG_RF - VG_GF), VG_GF + 31);                        /* S.GF */
+        /* rho is limited to 2^15 later and g_d >= 1, so larger terms may saturate early */
+        int64_t t = (int64_t)(((s128)fx * gx + (s128)fy * gy) >> VG_RF) + sat(SIG(2 * VG_RF + 36, n) / s, VG_RF + 20);
+        t = sat(((s128)t * c->g_d) >> (2 * VG_RF - VG_GF), VG_GF + 17);                        /* S.GF */
         sum += (s128)t * t;
     }
     *rho = sqrtw((u128)sum);
@@ -695,6 +704,7 @@ static uint64_t scissor_row(const vg_core_t *c, int x, int y)
 
 static void emit(vg_core_t *c, int x, int y, uint32_t m, uint32_t cov)
 {
+    VG_PIXEL_HOOK(c, x, y, m, cov);
     if (c->sink) c->cov[(int64_t)y * c->w + x] |= m;
     else pixel(c, x, y, cov, m);
 }
@@ -768,6 +778,7 @@ static int edge_cols(const vg_core_t *c, const vgc_edge_t *e, int ty, int last, 
 /* Rasterise the collected edges, then start a new shape. */
 static int shape_fill(vg_core_t *c)
 {
+    VG_SHAPE_HOOK(c);
     if (!c->n_edge || (c->error & VGC_EDGE_OVERFLOW)) { shape_reset(c); return VGC_OK; }
     /* Pixel range.  Samples reach up to 0.75 pixel from the centre, so a fill also touches
      * the pixel before its first one.  Stroke pieces (sink) stay tight, like the reference. */
@@ -846,31 +857,47 @@ static void line(vg_core_t *c, pt_t a, pt_t b)
     add_edge(c, to_vtx(a.x), to_vtx(a.y), to_vtx(b.x), to_vtx(b.y));
 }
 
+static inline s128 abs128(s128 v) { return v < 0 ? -v : v; }
+
+/* log2 of the number of segments; bend / 4^l bounds the distance between the curve
+ * and its chords. */
+static int seg_log2(s128 bend)
+{
+    int l = 0;
+    for (int k = 0; k < 8; k++) l += bend > (s128)1 << (VG_AF - VG_CURVE_TOL + 2 * k);
+    return l;
+}
+
 /* Bezier flattening by exact forward differences.  Positions are kept scaled
- * by 2^24 (72-bit accumulators), so only the final shift rounds. */
+ * by 2^24 (72-bit accumulators), so only the final shift rounds.
+ * a + c1 t + c2 t^2 + c3 t^3 at t = i / 2^l: a subset of the points for 256 segments. */
 static void curve(vg_core_t *c, const pt_t *p, int deg)
 {
-    s128 f[2][4];
+    s128 f[2][4], c1[2], c2[2], c3[2], bend = 0;
     for (int k = 0; k < 2; k++) {
         s128 a = k ? p[0].y : p[0].x, b = k ? p[1].y : p[1].x, d = k ? p[2].y : p[2].x;
-        if (deg == 2) {                         /* a + t*2(b-a) + t^2(a-2b+d), t=i/256 */
-            s128 c1 = 2 * (b - a), c2 = a - 2 * b + d;
-            f[k][0] = a * (1 << 24); f[k][1] = c1 * (1 << 16) + c2 * (1 << 8); f[k][2] = c2 * (1 << 9); f[k][3] = 0;
-        } else {
+        if (deg == 2) { c1[k] = 2 * (b - a); c2[k] = a - 2 * b + d; c3[k] = 0; }
+        else {
             s128 e = k ? p[3].y : p[3].x;
-            s128 c1 = 3 * (b - a), c2 = 3 * (a - 2 * b + d), c3 = e - a + 3 * (b - d);
-            f[k][0] = a * (1 << 24);
-            f[k][1] = c1 * (1 << 16) + c2 * (1 << 8) + c3;
-            f[k][2] = c2 * (1 << 9) + 6 * c3;
-            f[k][3] = 6 * c3;
+            c1[k] = 3 * (b - a); c2[k] = 3 * (a - 2 * b + d); c3[k] = e - a + 3 * (b - d);
         }
+        f[k][0] = a * (1 << 24);
+        /* the second derivative is largest at one of the ends */
+        s128 u = abs128(c2[k]), v = abs128(c2[k] + 3 * c3[k]);
+        bend += u > v ? u : v;
+    }
+    int l = seg_log2((bend + 3) >> 2), h = 8 - l;
+    for (int k = 0; k < 2; k++) {
+        f[k][1] = c1[k] * (1 << (16 + h)) + c2[k] * (1 << (8 + 2 * h)) + c3[k] * (1 << 3 * h);
+        f[k][2] = c2[k] * (1 << (9 + 2 * h)) + 6 * c3[k] * (1 << 3 * h);
+        f[k][3] = 6 * c3[k] * (1 << 3 * h);
     }
     pt_t q = p[0];
-    for (int i = 1; i < VG_CURVE_SEG; i++) {
+    for (int i = 1; i < 1 << l; i++) {
         pt_t n;
         for (int k = 0; k < 2; k++) {
             f[k][0] = SIG(VG_AF + 60, f[k][0] + f[k][1]);
-            f[k][1] = SIG(VG_AF + 53, f[k][1] + f[k][2]);
+            f[k][1] = SIG(VG_AF + 61, f[k][1] + f[k][2]);
             f[k][2] = SIG(VG_AF + 48, f[k][2] + f[k][3]);
         }
         n.x = (int64_t)((f[0][0] + (1 << 23)) >> 24); n.y = (int64_t)((f[1][0] + (1 << 23)) >> 24);
@@ -903,11 +930,15 @@ static void cordic(int64_t a, int64_t *cs, int64_t *sn)
 
 static void arc(vg_core_t *c, pt_t cur, pt_t C, pt_t U, pt_t V, int32_t a0, int32_t da, pt_t end)
 {
+    /* bend: 5 r da^2 >= r (2 pi da)^2 / 8, da rounded up to 2^-10 turn */
     pt_t q = cur;
-    for (int i = 1; i < VG_CURVE_SEG; i++) {
+    s128 rx = abs128(U.x) + abs128(V.x), ry = abs128(U.y) + abs128(V.y);
+    int32_t t = (int32_t)((da < 0 ? -(int64_t)da : da) >> 20) + 1;
+    int l = seg_log2((rx > ry ? rx : ry) * (5 * t * t) >> 20), h = 8 - l;
+    for (int i = 1; i < 1 << l; i++) {
         int64_t cs, sn;
         pt_t n;
-        cordic((int64_t)a0 * (1 << 10) + (int64_t)da * i * 4, &cs, &sn);
+        cordic((int64_t)a0 * (1 << 10) + (int64_t)da * (i << h) * 4, &cs, &sn);
         n.x = cur.x + C.x + (int64_t)(((s128)U.x * cs + (s128)V.x * sn) >> TF);
         n.y = cur.y + C.y + (int64_t)(((s128)U.y * cs + (s128)V.y * sn) >> TF);
         line(c, q, n); q = n;

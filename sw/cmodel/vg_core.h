@@ -91,7 +91,14 @@
 #define VG_MAX_SMP   32         /* samples per pixel                          */
 #define VG_DIRECT    32         /* edges held on chip; more go through binning */
 #define VG_MAX_DIM   16384      /* surface width / height limit               */
-#define VG_CURVE_SEG 256        /* line segments per curve                    */
+#define VG_CURVE_SEG 256        /* most line segments per curve               */
+/* A curve gets the smallest power of two of segments whose chords stay within
+ * 2^-VG_CURVE_TOL pixels of it.  Measured over 1200 random scenes: 10 is as close to
+ * the reference as always using 256 segments and saves 40 % of the edges of the
+ * tiger; 8 triples the pixels that differ by more than one level. */
+#ifndef VG_CURVE_TOL
+#define VG_CURVE_TOL 10
+#endif
 #define VG_MAX_EDGES 262144     /* edges per shape                            */
 
 typedef struct { int32_t x0, y0, x1, y1, dir; } vgc_edge_t;     /* y0 < y1    */

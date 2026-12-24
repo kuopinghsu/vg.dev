@@ -1,7 +1,7 @@
 /*
  * cross_check.c - random scenes, drawn through the OpenVG API.
  *
- *   cross_check OUT SCENES [SAMPLES]
+ *   cross_check OUT SCENES [SAMPLES [FIRST]]
  *
  * The same file is linked once with the reference implementation and once with
  * the C-model; cross_check.py compares the two outputs.  It covers cases that
@@ -165,7 +165,7 @@ static void scene(int kind)
 
 int main(int argc, char **argv)
 {
-    int n = argc > 2 ? atoi(argv[2]) : 100, samples = argc > 3 ? atoi(argv[3]) : 1, bad = 0;
+    int n = argc > 2 ? atoi(argv[2]) : 100, samples = argc > 3 ? atoi(argv[3]) : 1, first = argc > 4 ? atoi(argv[4]) : 0, bad = 0;
     EGLint want[] = { EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
                       EGL_SAMPLES, samples, EGL_NONE }, dim[] = { EGL_WIDTH, SIZE, EGL_HEIGHT, SIZE, EGL_NONE }, got = 0;
     static unsigned char px[SIZE * SIZE * 4];
@@ -177,7 +177,7 @@ int main(int argc, char **argv)
     EGLSurface s = eglCreatePbufferSurface(d, cfg, dim);
     EGLContext c = eglCreateContext(d, cfg, EGL_NO_CONTEXT, 0);
     if (!eglMakeCurrent(d, s, s, c)) return 2;
-    for (int i = 0; i < n; i++) {
+    for (int i = first; i < first + n; i++) {
         g_seed = (uint32_t)i * 7919u + 17u;
         rnd(); rnd();
         scene(i % KINDS);
