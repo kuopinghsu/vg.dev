@@ -2273,7 +2273,7 @@ void Surface::mask(const Image* src, VGMaskOperation operation, int x, int y, in
 		{
 			unsigned int m = 0;
 			if(operation == VG_FILL_MASK)
-				m = (1<<m_numSamples)-1;
+				m = (unsigned int)((1ull<<m_numSamples)-1);
 			for(int j=r.y;j<r.y + r.height;j++)
 			{
 				for(int i=r.x;i<r.x + r.width;i++)
@@ -2324,7 +2324,7 @@ void Surface::mask(const Image* src, VGMaskOperation operation, int x, int y, in
 				{
 					RIfloat fmask = src->readMaskPixel(sx + i, sy + j);
 					//TODO implement dithering?
-					unsigned int amask = fmask > 0.5f ? (1<<m_numSamples)-1 : 0;
+					unsigned int amask = fmask > 0.5f ? (unsigned int)((1ull<<m_numSamples)-1) : 0;
 					if(operation == VG_SET_MASK)
 						writeMaskMSAA(dx + i, dy + j, amask);
 					else
@@ -2381,7 +2381,7 @@ void Surface::mask(const Surface* src, VGMaskOperation operation, int x, int y, 
 		{
 			unsigned int m = 0;
 			if(operation == VG_FILL_MASK)
-				m = (1<<m_numSamples)-1;
+				m = (unsigned int)((1ull<<m_numSamples)-1);
 			for(int j=r.y;j<r.y + r.height;j++)
 			{
 				for(int i=r.x;i<r.x + r.width;i++)

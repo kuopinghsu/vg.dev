@@ -3,7 +3,7 @@
  *
  * Include once from a single .c source that defines main().
  * Link with:
- *   gcc ... ../../cmodel/vg_cmodel.c test_cmodel.c -lm
+ *   gcc ... ../../cmodel/vg_cmodel.c ../../cmodel/vg_core.c test_cmodel.c -lm
  */
 #pragma once
 
@@ -12,6 +12,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "vg_cmodel.h"   /* found via -I$(ROOT)/sw/cmodel in Makefile */
+#include "vg_setup.h"    /* found via -I$(ROOT)/sw/driver */
 
 /* -------------------------------------------------------------------------
  * Dynamic byte buffer for building cmodel path command streams.
@@ -56,6 +57,10 @@ static void cm_reg_f(vg_cmodel_t cm, uint32_t reg, float v)
     memcpy(&u, &v, 4);
     vg_cmodel_reg_write(cm, reg, u);
 }
+
+/* Register-write callback for the vg_setup.h helpers. */
+static void cm_wr(void *cm, uint32_t reg, uint32_t v) __attribute__((unused));
+static void cm_wr(void *cm, uint32_t reg, uint32_t v) { vg_cmodel_reg_write((vg_cmodel_t)cm, reg, v); }
 
 /* Set identity affine transform + default path scale/bias + 8x8 AA. */
 static void cm_set_identity(vg_cmodel_t cm)

@@ -24,8 +24,8 @@ BUILD   ?= $(ROOT)/build/examples
 RI_INC  := $(ROOT)/sw/ri/ri/include
 # RI_LIB may be passed in; default matches the project build layout.
 RI_LIB  ?= $(ROOT)/build/ri/libOpenVG.a
-CM_SRC  := $(ROOT)/sw/cmodel/vg_cmodel.c
-CM_INC  := -I$(ROOT)/sw/cmodel -I$(ROOT)/driver
+CM_SRC  := $(ROOT)/sw/cmodel/vg_core.c $(ROOT)/sw/cmodel/vg_cmodel.c
+CM_INC  := -I$(ROOT)/sw/cmodel -I$(ROOT)/sw/driver
 
 RI_CFLAGS := -O2 -std=c99 -Wall \
              -I$(RI_INC) -I$(RI_INC)/VG -I$(RI_INC)/EGL \

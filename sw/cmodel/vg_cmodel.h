@@ -73,16 +73,20 @@ uint32_t *vg_cmodel_get_fb_rw(vg_cmodel_t cm, uint32_t *out_w, uint32_t *out_h);
 int vg_cmodel_save_ppm(vg_cmodel_t cm, const char *filename);
 
 /* =========================================================================
- * 64-bit host pointer setters
+ * Memory pointers
  * =========================================================================
- * On a 64-bit host the path / mask / image pointers cannot be stored in a
- * 32-bit register. Call these instead of writing VG_REG_PATH_ADDR etc.
+ * A 64-bit host pointer does not fit in a 32-bit address register, so these
+ * calls replace writing the *_ADDR registers.  Strides are in bytes and may be
+ * negative, which puts row 0 at the end of a buffer (OpenVG surfaces are y-up).
  * ========================================================================= */
-void vg_cmodel_set_path_ptr (vg_cmodel_t cm, const void *ptr, uint32_t size);
-void vg_cmodel_set_mask_ptr (vg_cmodel_t cm, const void *ptr);
-void vg_cmodel_set_image_ptr(vg_cmodel_t cm, const void *ptr,
-                              uint32_t stride, uint32_t w, uint32_t h);
-void vg_cmodel_set_ramp_color(vg_cmodel_t cm, uint32_t index, const float rgba[4]);
+void vg_cmodel_set_path_ptr   (vg_cmodel_t cm, const void *ptr, uint32_t size);
+void vg_cmodel_set_surface_ptr(vg_cmodel_t cm, void *row0, int32_t stride);
+void vg_cmodel_set_mask_ptr   (vg_cmodel_t cm, const void *row0, int32_t stride);
+void vg_cmodel_set_tex_level  (vg_cmodel_t cm, int unit, int level, const void *row0,
+                               int32_t stride, uint32_t w, uint32_t h);
+/** Pattern texture for simple tests: R,G,B,A bytes, repeated, 1:1 in surface space. */
+void vg_cmodel_set_image_ptr  (vg_cmodel_t cm, const void *ptr,
+                               uint32_t stride, uint32_t w, uint32_t h);
 
 #ifdef __cplusplus
 }

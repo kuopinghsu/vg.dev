@@ -63,15 +63,11 @@ int main(void)
     static uint8_t tex[TEX_W * TEX_H * 4];
     scene_make_texture(tex);
     vg_cmodel_set_image_ptr(cm, tex, TEX_W * 4, TEX_W, TEX_H);
-    vg_cmodel_reg_write(cm, VG_REG_TEX_STRIDE, TEX_W * 4);
-    vg_cmodel_reg_write(cm, VG_REG_TEX_WIDTH,  TEX_W);
-    vg_cmodel_reg_write(cm, VG_REG_TEX_HEIGHT, TEX_H);
 
     /* ---------------- Mask layer ---------------- */
     static uint8_t mask[SCENE_W * SCENE_H];
     scene_make_mask(mask);
-    vg_cmodel_set_mask_ptr(cm, mask);
-    vg_cmodel_reg_write(cm, VG_REG_MASK_STRIDE, SCENE_W);
+    vg_cmodel_set_mask_ptr(cm, mask, SCENE_W);
     vg_cmodel_reg_write(cm, VG_REG_MASK_EN,     1);
 
     /* ---------------- Coordinate transform ---------------- */

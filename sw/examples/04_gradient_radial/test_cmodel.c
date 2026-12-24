@@ -26,10 +26,8 @@ int main(void)
     vg_cmodel_reg_write(cm, VG_REG_BLEND_MODE, VG_REG_BLEND_SRC_OVER);
 
     /* Radial gradient: centre (50,50), radius 40 */
-    vg_cmodel_reg_write(cm, VG_REG_GRAD_TYPE, VG_GRAD_RADIAL);
-    cm_reg_f(cm, VG_REG_GRAD_X0, 50.f);  /* cx */
-    cm_reg_f(cm, VG_REG_GRAD_Y0, 50.f);  /* cy */
-    cm_reg_f(cm, VG_REG_GRAD_R,  40.f);  /* radius */
+    static const float surf2paint[6] = { 1, 0, 0, 0, 1, 0 };
+    vg_setup_radial(cm_wr, cm, surf2paint, 50.f, 50.f, 50.f, 50.f, 40.f);
     vg_cmodel_reg_write(cm, VG_REG_GRAD_SPREAD, 0);  /* PAD */
 
     /* Stop 0: offset=0.0, white */

@@ -37,7 +37,10 @@ CTS_CORE  := $(wildcard $(CTS_SRC)/*.c) \
 
 RI_SRCS  := $(NATIVE) $(CTS_CORE)
 CM_SRCS  := $(NATIVE) $(CTS_CORE) \
+             $(CM_DIR)/vg_core.c \
              $(CM_DIR)/vg_cmodel.c \
+             $(CM_DIR)/vg_image.c \
+             $(CM_DIR)/vg_path.c \
              $(CM_DIR)/vg_openvg.c
 
 # ---- Compiler flags --------------------------------------------------------
@@ -79,7 +82,22 @@ $(RI_BUILD)/generator: $(RI_SRCS) $(RI_LIB)
 
 $(CM_BUILD)/generator: $(CM_SRCS)
 	@mkdir -p $(CM_BUILD)/answer $(CM_BUILD)/info
-	$(CC) $(CM_CFLAGS) $(CM_SRCS) -lm -o $@
+	$(CC) $(CM_CFLAGS) $(CM_EXTRA) $(CM_SRCS) -lm -o $@
+
+# ---- Khronos report tool (scores answers against the rating tables) --------
+
+REP_SRC   := $(CURDIR)/report/source
+REP_SRCS  := $(wildcard $(REP_SRC)/*.c) $(wildcard $(REP_SRC)/util/*.c) $(wildcard $(REP_SRC)/functions/*.c)
+
+.PHONY: scorer
+
+scorer: $(BUILD)/cts/scorer
+
+# The folders are relative: compare_all.py runs the tool in a folder of its own.
+$(BUILD)/cts/scorer: $(REP_SRCS)
+	@mkdir -p $(@D)
+	$(CC) -std=gnu89 -O1 -w -DTEST_OPTION_VGU=1 -DANSWER_DEFAULT_DIR=\"answer\" -DINFO_DEFAULT_DIR=\"info\" \
+	    -DREFERENCE_DEFAULT_DIR=\"reference\" -I$(REP_SRC) $(REP_SRCS) -lm -o $@
 
 # ---- Run targets (generate answer files) -----------------------------------
 

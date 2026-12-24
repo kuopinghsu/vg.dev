@@ -29,7 +29,7 @@ clean:
 help:
 	@echo "Targets:"
 	@echo "  make cmodel-gen      Generate CTS answer files (RI + cmodel)"
-	@echo "  make cmodel-compare  Compare all RI vs cmodel answers (no exit on mismatch)"
+	@echo "  make cmodel-compare  Score cmodel answers with the official CTS limits (STRICT=1: identical bytes)"
 	@echo "  make cmodel-report   Generate summary report"
 	@echo "  make cmodel-all      Full pipeline: gen + compare + report"
 	@echo "  make cts             Alias for cmodel-all"

@@ -26,11 +26,8 @@ int main(void)
     vg_cmodel_reg_write(cm, VG_REG_BLEND_MODE, VG_REG_BLEND_SRC_OVER);
 
     /* Horizontal linear gradient: (10,50) → (90,50) */
-    vg_cmodel_reg_write(cm, VG_REG_GRAD_TYPE,    VG_GRAD_LINEAR);
-    cm_reg_f(cm, VG_REG_GRAD_X0, 10.f);
-    cm_reg_f(cm, VG_REG_GRAD_Y0, 50.f);
-    cm_reg_f(cm, VG_REG_GRAD_X1, 90.f);
-    cm_reg_f(cm, VG_REG_GRAD_Y1, 50.f);
+    static const float surf2paint[6] = { 1, 0, 0, 0, 1, 0 };
+    vg_setup_linear(cm_wr, cm, surf2paint, 10.f, 50.f, 90.f, 50.f);
     vg_cmodel_reg_write(cm, VG_REG_GRAD_SPREAD,  0);  /* PAD */
 
     /* Stop 0: offset=0.0, yellow (RGBA 0xFFFF00FF) */

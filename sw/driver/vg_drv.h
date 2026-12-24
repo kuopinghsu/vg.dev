@@ -75,7 +75,7 @@ typedef struct {
 typedef struct {
     vg_drv_paint_type_t type;
     uint32_t            flat_color;     /* RGBA8888, used when type==FLAT    */
-    /* Gradient geometry */
+    /* Gradient geometry in surface space; radial: centre (x0,y0), focus (x1,y1) */
     float x0, y0;
     float x1, y1;
     float r;                            /* Radial radius                     */

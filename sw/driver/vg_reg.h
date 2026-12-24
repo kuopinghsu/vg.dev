@@ -35,12 +35,17 @@
 #define VG_REG_SURF_HEIGHT      0x02C   /* Surface Height (pixels)           */
 #define VG_REG_SURF_FORMAT      0x030   /* Surface Pixel Format              */
 
-/* --- Scissor / Viewport --- */
-#define VG_REG_SCISSOR_X        0x040   /* Scissor rect X origin             */
-#define VG_REG_SCISSOR_Y        0x044   /* Scissor rect Y origin             */
-#define VG_REG_SCISSOR_W        0x048   /* Scissor rect Width                */
-#define VG_REG_SCISSOR_H        0x04C   /* Scissor rect Height               */
+/* --- Scissor / Viewport ---
+ * Scissoring is the union of SCISSOR_COUNT rectangles held in on-chip RAM.
+ * Enabled with a count of zero draws nothing.  SCISSOR_X..H alias rect 0. */
+#define VG_REG_SCISSOR_X        0x040   /* Scissor rect 0 X origin           */
+#define VG_REG_SCISSOR_Y        0x044   /* Scissor rect 0 Y origin           */
+#define VG_REG_SCISSOR_W        0x048   /* Scissor rect 0 Width              */
+#define VG_REG_SCISSOR_H        0x04C   /* Scissor rect 0 Height             */
 #define VG_REG_SCISSOR_EN       0x050   /* Scissor Enable (bit 0)            */
+#define VG_REG_SCISSOR_COUNT    0x054   /* Number of rects (reset value 1)   */
+#define VG_MAX_SCISSOR          32
+#define VG_REG_SCISSOR_RECT(n, k) (0x600 + (n) * 16 + (k) * 4) /* k: x,y,w,h */
 
 /* --- Affine Transformation Matrix (User-to-Surface, 3x3 as 6 floats) ---
  *  [ sx  shx tx ]
@@ -65,7 +70,8 @@
 #define VG_REG_FILL_COLOR       0x0A0   /* RGBA8888 fill colour              */
 #define VG_REG_STROKE_COLOR     0x0A4   /* RGBA8888 stroke colour            */
 
-/* --- Stroke Parameters --- */
+/* --- Stroke Parameters ---
+ * Reserved: the core has no stroker, the driver turns strokes into polygons. */
 #define VG_REG_STROKE_WIDTH     0x0B0   /* Stroke line width (float)         */
 #define VG_REG_STROKE_MITER     0x0B4   /* Miter limit (float)               */
 #define VG_REG_STROKE_CAP       0x0B8   /* VGCapStyle  (0=Butt,1=Round,2=Sq) */
@@ -82,34 +88,74 @@
 #define VG_REG_PATH_BIAS        0x10C   /* Path bias (float)                 */
 #define VG_REG_PATH_KICK        0x110   /* Write any value to start FE       */
 
-/* --- Gradient Paint --- */
-#define VG_REG_GRAD_TYPE        0x120   /* 0=None, 1=Linear, 2=Radial        */
-#define VG_REG_GRAD_X0          0x124   /* (x0,y0) start / focal point       */
-#define VG_REG_GRAD_Y0          0x128
-#define VG_REG_GRAD_X1          0x12C   /* (x1,y1) end point                 */
-#define VG_REG_GRAD_Y1          0x130
-#define VG_REG_GRAD_R           0x134   /* Radial gradient radius (float)    */
+/* --- Gradient Paint ---
+ * The core evaluates a gradient from coefficients that are constant over a
+ * draw.  The driver derives them once per draw (vg_setup.h):
+ *   linear : g = GX*x + GY*y + G0, filter width RHO
+ *   radial : (px,py) = position relative to the centre, in units of the radius
+ *            px = GX*x + GY*y + G0,  py = GHX*x + GHY*y + GH0
+ *            (FX,FY) = focal point in the same units, D = 1/(1-FX^2-FY^2)
+ */
+#define VG_REG_GRAD_TYPE        0x120   /* 0=None 1=Linear 2=Radial 3=Pattern */
+#define VG_REG_GRAD_GX          0x124   /* float                             */
+#define VG_REG_GRAD_GY          0x128
+#define VG_REG_GRAD_G0          0x12C
+#define VG_REG_GRAD_RHO         0x130   /* linear only                       */
+#define VG_REG_GRAD_D           0x134   /* radial only                       */
 #define VG_REG_GRAD_SPREAD      0x138   /* VGColorRampSpreadMode             */
-/* Color ramp: up to 16 stops, each 2 registers: offset(float)+RGBA8888 */
+#define VG_REG_GRAD_GHX         0x13C   /* radial only                       */
+/* Color ramp, first 16 stops with packed colours: offset(float)+RGBA8888.
+ * The full table (VG_MAX_RAMP_STOPS) is at VG_REG_RAMP_STOP. */
 #define VG_REG_CRAMP_OFFSET(n)  (0x140 + ((n) & 0xF) * 8)
 #define VG_REG_CRAMP_COLOR(n)   (0x144 + ((n) & 0xF) * 8)
 #define VG_REG_CRAMP_COUNT      0x1C0   /* Actual number of colour stops     */
+#define VG_REG_GRAD_GHY         0x1C4   /* radial only                       */
+#define VG_REG_GRAD_GH0         0x1C8
+#define VG_REG_GRAD_FX          0x1CC
+#define VG_REG_GRAD_FY          0x1D0
+#define VG_MAX_RAMP_STOPS       258     /* 256 application stops + 2 implied */
+#define VG_REG_RAMP_STOP(n, k)  (0x2000 + (n) * 32 + (k) * 4) /* float offset,r,g,b,a */
 
-/* --- Texture / Image --- */
-#define VG_REG_TEX_ADDR         0x1D0   /* Image/texture base address        */
-#define VG_REG_TEX_STRIDE       0x1D4   /* Image stride (bytes/row)          */
-#define VG_REG_TEX_WIDTH        0x1D8   /* Image width                       */
-#define VG_REG_TEX_HEIGHT       0x1DC   /* Image height                      */
-#define VG_REG_TEX_FORMAT       0x1E0   /* VGImageFormat                     */
-#define VG_REG_TEX_TILING       0x1E4   /* VGTilingMode                      */
+/* --- Pixel format descriptor (surface and textures) ---
+ * BITS : [3:0] R bits [7:4] G [11:8] B [15:12] A [19:16] L
+ *        [22:20] log2(bits per pixel)  [24] sRGB-encoded [25] premultiplied
+ *        [26] luminance
+ * SHIFT: [4:0] R shift [12:8] G [20:16] B [28:24] A                        */
+#define VG_PIX_SRGB             (1u << 24)
+#define VG_PIX_PRE              (1u << 25)
+#define VG_PIX_LUM              (1u << 26)
+#define VG_PIXBITS(r, g, b, a, l, log2bpp, flags) \
+    ((uint32_t)(r) | (uint32_t)(g) << 4 | (uint32_t)(b) << 8 | (uint32_t)(a) << 12 | \
+     (uint32_t)(l) << 16 | (uint32_t)(log2bpp) << 20 | (flags))
+#define VG_PIXSHIFT(r, g, b, a) \
+    ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | (uint32_t)(a) << 24)
+
+/* --- Texture units: 0 = drawn image, 1 = pattern paint --- */
+#define VG_TEX_IMAGE            0
+#define VG_TEX_PATTERN          1
+#define VG_MAX_MIP              15
+#define VG_REG_TEX(u, o)        (0x1000 + (u) * 0x400 + (o))
+#define VG_TEX_PIXBITS          0x000
+#define VG_TEX_PIXSHIFT         0x004
+#define VG_TEX_ORG_X            0x008   /* pixel offset of the image inside its storage */
+#define VG_TEX_TILING           0x010   /* 0=fill 1=pad 2=repeat 3=reflect   */
+#define VG_TEX_QUALITY          0x014   /* 0=point 1=bilinear 2=EWA on mip-maps */
+#define VG_TEX_LEVELS           0x018   /* number of valid levels (>= 1)     */
+#define VG_TEX_MATRIX(i)        (0x020 + (i) * 4)  /* surface->texel, row-major 3x3 float */
+#define VG_TEX_PROJ             0x044   /* 1 when row 2 of the matrix is not (0,0,1) */
+#define VG_TEX_FILL(i)          (0x048 + (i) * 4)  /* tile fill colour, float sRGBA */
+#define VG_TEX_LV(l, k)         (0x100 + (l) * 16 + (k) * 4) /* addr,stride,w,h */
+
+/* --- Image drawing --- */
+#define VG_REG_IMAGE_EN         0x1E8   /* 1: texture unit 0 is combined with paint */
 
 /* --- Mask Layer --- */
 #define VG_REG_MASK_ADDR        0x1F0   /* Mask layer base address           */
 #define VG_REG_MASK_STRIDE      0x1F4   /* Mask stride (bytes/row)           */
 #define VG_REG_MASK_EN          0x1F8   /* Mask enable (bit 0)               */
+#define VG_REG_MASK_BITS        0x1FC   /* Bits per mask sample: 1, 4 or 8 (reset 8) */
 
-/* --- Tile Engine --- */
-#define VG_REG_TILE_SIZE        0x200   /* 0=32x32, 1=64x64                  */
+/* --- Tile Engine --- (the tile size is a synthesis parameter: 64x8 pixels) */
 #define VG_REG_TILE_LIST_ADDR   0x204   /* Global edge buffer base address   */
 #define VG_REG_TILE_LIST_SIZE   0x208   /* Global edge buffer size (bytes)   */
 
@@ -117,16 +163,20 @@
 #define VG_REG_AA_SAMPLES       0x210   /* 0=1x1, 1=4x4, 2=8x8              */
 
 /* --- High-precision solid paint (float RGBA) --- */
+/* Same colour register as FILL_COLOR at full precision; the last write wins.
+ * Colours are non-premultiplied sRGBA, like VG_PAINT_COLOR. */
 #define VG_REG_FILL_COLOR_R_F   0x214   /* Fill color R (float)             */
 #define VG_REG_FILL_COLOR_G_F   0x218   /* Fill color G (float)             */
 #define VG_REG_FILL_COLOR_B_F   0x21C   /* Fill color B (float)             */
 #define VG_REG_FILL_COLOR_A_F   0x220   /* Fill color A (float)             */
 
-/* --- Surface interpretation for path rasterization --- */
-#define VG_REG_SURF_LINEAR      0x224   /* 0=sRGB, 1=linear RGB             */
-#define VG_REG_SURF_PREMULT     0x228   /* 0=non-premultiplied, 1=premul    */
-#define VG_REG_SURF_ALPHA_BITS  0x22C   /* alpha bits in surface (0,1,4,8)  */
-#define VG_REG_SURF_LUM_BITS    0x270   /* luminance bits in surface (0,4,8) */
+/* --- Surface pixel format, samples and coverage buffer --- */
+#define VG_REG_SURF_PIXBITS     0x224   /* see "Pixel format descriptor"     */
+#define VG_REG_SURF_PIXSHIFT    0x228
+#define VG_REG_SURF_SAMPLES     0x22C   /* colour samples per pixel: 1, 4, 32 */
+#define VG_REG_COV_ADDR         0x270   /* Coverage buffer, one 32-bit sample mask per pixel */
+#define VG_REG_RASTER_SINK      0x274   /* 0=pixel pipe, 1=OR sample masks into coverage buffer */
+#define VG_REG_COV_RESOLVE      0x278   /* write: paint and clear the coverage buffer */
 #define VG_REG_COLOR_XFORM_EN   0x230   /* Apply post-sample color xform    */
 #define VG_REG_COLOR_XFORM_0    0x234   /* scale R                          */
 #define VG_REG_COLOR_XFORM_1    0x238   /* scale G                          */
@@ -136,13 +186,7 @@
 #define VG_REG_COLOR_XFORM_5    0x248   /* bias G                           */
 #define VG_REG_COLOR_XFORM_6    0x24C   /* bias B                           */
 #define VG_REG_COLOR_XFORM_7    0x250   /* bias A                           */
-#define VG_REG_RAMP_PREMULT     0x254   /* 1 when ramp samples are premul   */
-#define VG_REG_SURF2PAINT_SX    0x258   /* surface->paint sx (float)        */
-#define VG_REG_SURF2PAINT_SHX   0x25C   /* surface->paint shx               */
-#define VG_REG_SURF2PAINT_TX    0x260   /* surface->paint tx                */
-#define VG_REG_SURF2PAINT_SHY   0x264   /* surface->paint shy               */
-#define VG_REG_SURF2PAINT_SY    0x268   /* surface->paint sy                */
-#define VG_REG_SURF2PAINT_TY    0x26C   /* surface->paint ty                */
+#define VG_REG_RAMP_PREMULT     0x254   /* 1 when ramp is interpolated premultiplied */
 
 /* --- Performance Counters (read-only) --- */
 #define VG_REG_PERF_CYCLES      0x300   /* Total clock cycles                */
@@ -158,6 +202,7 @@
 #define VG_CTRL_START           (1u << 0)   /* Start rendering                */
 #define VG_CTRL_FLUSH           (1u << 1)   /* Flush pipeline                 */
 #define VG_CTRL_ABORT           (1u << 2)   /* Abort current operation        */
+#define VG_CTRL_CLEAR           (1u << 3)   /* Fill the scissor area, no path */
 #define VG_CTRL_FE_EN           (1u << 4)   /* Front-End enable               */
 #define VG_CTRL_BE_EN           (1u << 5)   /* Back-End enable                */
 #define VG_CTRL_TEX_EN          (1u << 6)   /* Texture cache enable           */
@@ -175,7 +220,8 @@
 #define VG_IRQ_BE_DONE          (1u << 2)   /* Back-End done                  */
 #define VG_IRQ_ERROR            (1u << 31)  /* Error                          */
 
-/* VG_REG_SURF_FORMAT / VG_REG_TEX_FORMAT  (VGImageFormat subset) */
+/* Pixel format names (VGImageFormat subset); vg_setup_format() in vg_setup.h
+ * turns them into a pixel format descriptor. */
 #define VG_FMT_RGBA8888         0x00
 #define VG_FMT_RGBX8888         0x01
 #define VG_FMT_BGRA8888         0x02
@@ -213,11 +259,7 @@
 #define VG_GRAD_NONE            0
 #define VG_GRAD_LINEAR          1
 #define VG_GRAD_RADIAL          2
-#define VG_GRAD_PATTERN         3   /* Sample VG_REG_TEX_* image as paint */
-
-/* VG_REG_TILE_SIZE */
-#define VG_TILE_32              0
-#define VG_TILE_64              1
+#define VG_GRAD_PATTERN         3   /* Texture unit 1 is the paint    */
 
 /* VG_REG_AA_SAMPLES */
 #define VG_AA_NONE              0   /* 1x1  */
@@ -244,6 +286,8 @@
  *   SCUBIC_TO_ABS/REL : x0,y0, x1,y1 (4 floats)
  *   SCCWARC/SCWARC/LCCWARC/LCWARC : rh,rv,rot,x,y (5 floats)
  *   CLOSE_PATH        : (no coords)
+ *   ARC_PARAM         : see below (10 words)
+ *   FLUSH             : (no coords)
  */
 
 /* Path Segment Codes (matches VGPathSegment) */
@@ -260,6 +304,15 @@
 #define VG_PATH_CMD_SCWARC_TO   0x14  /* Small clockwise arc */
 #define VG_PATH_CMD_LCCWARC_TO  0x16  /* Large counter-clockwise arc */
 #define VG_PATH_CMD_LCWARC_TO   0x18  /* Large clockwise arc */
+/* The core does not solve the arc end-point equations: the driver lowers the
+ * four arc segments above to ARC_PARAM (vg_setup_arc() in vg_setup.h).  The arc is
+ *   p(t) = current + C + U*cos(a0 + t*da) + V*sin(a0 + t*da),  t = 0..1
+ * payload: Cx,Cy,Ux,Uy,Vx,Vy (float), a0, da (S1.30 turns), endx, endy (float,
+ * absolute).
+ * FLUSH rasterises the edges collected so far as an independent shape; stroke
+ * pieces are accumulated in the coverage buffer this way. */
+#define VG_PATH_CMD_ARC_PARAM   0x1A
+#define VG_PATH_CMD_FLUSH       0x1C
 /* OR with 1 for REL variant */
 #define VG_PATH_REL             0x01
 

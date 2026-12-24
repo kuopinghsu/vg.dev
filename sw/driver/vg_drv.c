@@ -3,6 +3,7 @@
  */
 #include "vg_drv.h"
 #include "vg_reg.h"
+#include "vg_setup.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +42,12 @@ static inline void reg_write_f(vg_ctx_t ctx, uint32_t offset, float val)
     reg_write(ctx, offset, float_to_u32(val));
 }
 
+/* Register-write callback for the vg_setup.h helpers */
+static void setup_wr(void *ctx, uint32_t reg, uint32_t val)
+{
+    reg_write((vg_ctx_t)ctx, reg, val);
+}
+
 /* =========================================================================
  * Public API
  * ========================================================================= */
@@ -76,6 +83,10 @@ vg_drv_err_t vg_drv_set_surface(vg_ctx_t ctx, const vg_surface_t *surf)
     if (!ctx || !surf)
         return VG_DRV_BAD_HANDLE;
 
+    uint32_t bits, shift;
+    if (!vg_setup_format((uint32_t)surf->format, &bits, &shift))
+        return VG_DRV_UNSUPPORTED;
+
     ctx->surface = *surf;
 
     reg_write(ctx, VG_REG_SURF_ADDR,   (uint32_t)surf->bus_addr);
@@ -83,6 +94,9 @@ vg_drv_err_t vg_drv_set_surface(vg_ctx_t ctx, const vg_surface_t *surf)
     reg_write(ctx, VG_REG_SURF_WIDTH,  surf->width);
     reg_write(ctx, VG_REG_SURF_HEIGHT, surf->height);
     reg_write(ctx, VG_REG_SURF_FORMAT, (uint32_t)surf->format);
+    reg_write(ctx, VG_REG_SURF_PIXBITS,  bits);
+    reg_write(ctx, VG_REG_SURF_PIXSHIFT, shift);
+    reg_write(ctx, VG_REG_SURF_SAMPLES,  1);
 
     return VG_DRV_OK;
 }
@@ -96,21 +110,6 @@ vg_drv_err_t vg_drv_clear(vg_ctx_t ctx,
     if (width <= 0 || height <= 0)
         return VG_DRV_ILLEGAL_ARG;
 
-    /* Programme a full-screen fill using the flat paint path */
-    vg_draw_desc_t desc;
-    memset(&desc, 0, sizeof(desc));
-
-    /* Identity matrix */
-    desc.sx  = 1.0f; desc.sy  = 1.0f;
-    desc.shx = 0.0f; desc.shy = 0.0f;
-    desc.tx  = 0.0f; desc.ty  = 0.0f;
-
-    desc.fill_rule               = VG_FILL_NON_ZERO;
-    desc.fill_paint.type         = VG_DRV_PAINT_FLAT;
-    desc.fill_paint.flat_color   = rgba;
-    desc.blend_mode              = VG_BLEND_SRC;
-    desc.aa_mode                 = VG_AA_NONE;
-
     /* Scissor to the clear rectangle */
     reg_write(ctx, VG_REG_SCISSOR_X,  (uint32_t)x);
     reg_write(ctx, VG_REG_SCISSOR_Y,  (uint32_t)y);
@@ -118,13 +117,19 @@ vg_drv_err_t vg_drv_clear(vg_ctx_t ctx,
     reg_write(ctx, VG_REG_SCISSOR_H,  (uint32_t)height);
     reg_write(ctx, VG_REG_SCISSOR_EN, 1);
 
-    /* No path: HW performs a fill of the scissor rect directly */
+    /* The core fills the scissor rectangle without fetching a path */
     reg_write(ctx, VG_REG_FILL_COLOR,  rgba);
-    reg_write(ctx, VG_REG_BLEND_MODE,  VG_BLEND_SRC);
+    reg_write(ctx, VG_REG_BLEND_MODE,  VG_REG_BLEND_SRC);
+    reg_write(ctx, VG_REG_GRAD_TYPE,   VG_GRAD_NONE);
+    reg_write(ctx, VG_REG_IMAGE_EN,    0);
+    reg_write(ctx, VG_REG_MASK_EN,     0);
+    reg_write(ctx, VG_REG_COLOR_XFORM_EN, 0);
+    reg_write(ctx, VG_REG_RASTER_SINK, 0);
+    reg_write(ctx, VG_REG_AA_SAMPLES,  VG_AA_NONE);
     reg_write(ctx, VG_REG_CTRL,
-              reg_read(ctx, VG_REG_CTRL) | VG_CTRL_START | VG_CTRL_FLUSH);
+              VG_CTRL_FE_EN | VG_CTRL_BE_EN | VG_CTRL_TEX_EN | VG_CTRL_CLEAR);
+    reg_write(ctx, VG_REG_SCISSOR_EN, 0);
 
-    (void)desc; /* desc built above; extend for full HW clear path if needed */
     return VG_DRV_OK;
 }
 
@@ -136,12 +141,13 @@ static void program_paint(vg_ctx_t ctx, const vg_paint_desc_t *p)
     if (p->type == VG_DRV_PAINT_FLAT) {
         reg_write(ctx, VG_REG_FILL_COLOR, p->flat_color);
     } else {
-        reg_write_f(ctx, VG_REG_GRAD_X0, p->x0);
-        reg_write_f(ctx, VG_REG_GRAD_Y0, p->y0);
-        reg_write_f(ctx, VG_REG_GRAD_X1, p->x1);
-        reg_write_f(ctx, VG_REG_GRAD_Y1, p->y1);
+        /* Gradient points are given in surface space.  For a radial gradient
+         * (x0,y0) is the centre and (x1,y1) the focal point. */
+        static const float surf2paint[6] = { 1, 0, 0, 0, 1, 0 };
         if (p->type == VG_DRV_PAINT_RADIAL)
-            reg_write_f(ctx, VG_REG_GRAD_R, p->r);
+            vg_setup_radial(setup_wr, ctx, surf2paint, p->x0, p->y0, p->x1, p->y1, p->r);
+        else
+            vg_setup_linear(setup_wr, ctx, surf2paint, p->x0, p->y0, p->x1, p->y1);
         reg_write(ctx, VG_REG_GRAD_SPREAD, p->spread);
         reg_write(ctx, VG_REG_CRAMP_COUNT, (uint32_t)p->num_stops);
         for (int i = 0; i < p->num_stops && i < 16; i++) {
@@ -155,6 +161,10 @@ vg_drv_err_t vg_drv_draw_path(vg_ctx_t ctx, const vg_draw_desc_t *desc)
 {
     if (!ctx || !desc)
         return VG_DRV_BAD_HANDLE;
+    /* Strokes are converted to polygons by the caller (see vg_openvg.c) and
+     * drawn with RASTER_SINK / COV_RESOLVE; the core has no stroker. */
+    if (desc->enabled_stroke)
+        return VG_DRV_UNSUPPORTED;
 
     /* --- Transformation matrix --- */
     reg_write_f(ctx, VG_REG_MATRIX_SX,  desc->sx);
@@ -168,31 +178,29 @@ vg_drv_err_t vg_drv_draw_path(vg_ctx_t ctx, const vg_draw_desc_t *desc)
     reg_write(ctx, VG_REG_FILL_RULE, desc->fill_rule);
     program_paint(ctx, &desc->fill_paint);
 
-    /* --- Stroke --- */
-    if (desc->enabled_stroke) {
-        const vg_stroke_params_t *sp = &desc->stroke;
-        reg_write_f(ctx, VG_REG_STROKE_WIDTH,  sp->line_width);
-        reg_write_f(ctx, VG_REG_STROKE_MITER,  sp->miter_limit);
-        reg_write  (ctx, VG_REG_STROKE_CAP,    sp->cap_style);
-        reg_write  (ctx, VG_REG_STROKE_JOIN,   sp->join_style);
-        reg_write_f(ctx, VG_REG_DASH_PHASE,    sp->dash_phase);
-        reg_write  (ctx, VG_REG_DASH_COUNT,    (uint32_t)sp->num_dash);
-        for (int i = 0; i < sp->num_dash && i < 16; i++)
-            reg_write_f(ctx, VG_REG_DASH_PATTERN(i), sp->dash_pattern[i]);
-        reg_write(ctx, VG_REG_STROKE_COLOR, desc->stroke_paint.flat_color);
-    }
-
     /* --- Blend / AA --- */
     reg_write(ctx, VG_REG_BLEND_MODE,    desc->blend_mode);
     reg_write(ctx, VG_REG_AA_SAMPLES,    desc->aa_mode);
 
-    /* --- Optional texture --- */
+    /* --- Optional pattern texture: repeated, 1:1 in surface space --- */
     if (desc->tex_bus_addr) {
-        reg_write(ctx, VG_REG_TEX_ADDR,   (uint32_t)desc->tex_bus_addr);
-        reg_write(ctx, VG_REG_TEX_STRIDE, desc->tex_stride);
-        reg_write(ctx, VG_REG_TEX_WIDTH,  desc->tex_width);
-        reg_write(ctx, VG_REG_TEX_HEIGHT, desc->tex_height);
-        reg_write(ctx, VG_REG_TEX_FORMAT, (uint32_t)desc->tex_format);
+        uint32_t bits, shift, t = VG_TEX_PATTERN;
+        if (!vg_setup_format((uint32_t)desc->tex_format, &bits, &shift))
+            return VG_DRV_UNSUPPORTED;
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_PIXBITS),  bits);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_PIXSHIFT), shift);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_ORG_X),    0);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_TILING),   2);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_QUALITY),  0);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_LEVELS),   1);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_PROJ),     0);
+        for (int i = 0; i < 9; i++)
+            reg_write_f(ctx, VG_REG_TEX(t, VG_TEX_MATRIX(i)), i % 4 == 0 ? 1.0f : 0.0f);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_LV(0, 0)), (uint32_t)desc->tex_bus_addr);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_LV(0, 1)), desc->tex_stride);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_LV(0, 2)), desc->tex_width);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_LV(0, 3)), desc->tex_height);
+        reg_write(ctx, VG_REG_GRAD_TYPE, VG_GRAD_PATTERN);
     }
 
     /* --- Optional mask --- */
@@ -205,18 +213,15 @@ vg_drv_err_t vg_drv_draw_path(vg_ctx_t ctx, const vg_draw_desc_t *desc)
     }
 
     /* --- Path DMA --- */
-    if (desc->path_bus_addr) {
-        reg_write  (ctx, VG_REG_PATH_ADDR,  (uint32_t)desc->path_bus_addr);
-        reg_write  (ctx, VG_REG_PATH_SIZE,  desc->path_buf_size);
-        reg_write_f(ctx, VG_REG_PATH_SCALE, desc->path_scale == 0.0f ? 1.0f : desc->path_scale);
-        reg_write_f(ctx, VG_REG_PATH_BIAS,  desc->path_bias);
-        reg_write  (ctx, VG_REG_PATH_KICK,  1);   /* kick FE */
-    }
-
-    uint32_t paint_mode = VG_CTRL_FE_EN | VG_CTRL_BE_EN | VG_CTRL_TEX_EN;
-    if (desc->enabled_stroke)
-        paint_mode |= (1u << 8); /* STROKE_EN private bit, extend as needed */
-    reg_write(ctx, VG_REG_CTRL, paint_mode | VG_CTRL_START);
+    if (!desc->path_bus_addr)
+        return VG_DRV_ILLEGAL_ARG;
+    reg_write  (ctx, VG_REG_IMAGE_EN,    0);
+    reg_write  (ctx, VG_REG_RASTER_SINK, 0);
+    reg_write  (ctx, VG_REG_PATH_ADDR,   (uint32_t)desc->path_bus_addr);
+    reg_write  (ctx, VG_REG_PATH_SIZE,   desc->path_buf_size);
+    reg_write_f(ctx, VG_REG_PATH_SCALE,  desc->path_scale == 0.0f ? 1.0f : desc->path_scale);
+    reg_write_f(ctx, VG_REG_PATH_BIAS,   desc->path_bias);
+    reg_write  (ctx, VG_REG_PATH_KICK,   1);    /* starts the draw */
 
     return VG_DRV_OK;
 }
