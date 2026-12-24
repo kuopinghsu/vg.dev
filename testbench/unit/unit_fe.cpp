@@ -27,7 +27,8 @@ int main(int argc, char **argv)
         float range = wild ? 1e7f : rnd() % 3 ? 200.0f : 3000.0f;
         for (int k = 0; k < cmds; k++) {
             int op = rnd() % 40 == 0 ? rnd() % 16 : (int[]){ 0, 1, 2, 2, 2, 3, 4, 5, 6, 7, 8, 13, 14 }[rnd() % 13];
-            p.push_back(op << 1 | (rnd() & 1) | (rnd() % 4 == 0 ? rnd() << 8 : 0));
+            // bits 31:8 are ignored; bits 7:5 make the command illegal
+            p.push_back(op << 1 | (rnd() & 1) | (rnd() % 4 == 0 ? rnd() << 8 : 0) | (rnd() % 60 == 0 ? (rnd() & 7) << 5 : 0));
             for (int w = 0; w < nw[op]; w++)
                 p.push_back(op == 13 && (w == 6 || w == 7) ? rnd() : wild && rnd() % 8 == 0 ? rnd() : fb(rnd() % 6 == 0 ? (float)(int)(rnd() % 100) : uni(-range / 4, range)));
         }

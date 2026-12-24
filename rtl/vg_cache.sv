@@ -1,165 +1,359 @@
-// vg_cache.sv - read-only, non-blocking line cache for texels and mask samples.
+//==================================================================================================
+// File    : vg_cache.sv
+// Project : OpenVG 1.1 accelerator
+// Module  : vg_cache
+// Purpose : Read-only, non-blocking line cache for texels and mask samples
+// Used by : vg_tex (4 banks), vg_mask in vg_pixel.sv (1 bank)
 //
-// Size: 2^BW banks x 2^SW sets x WAYS ways x 64 bytes (default 16 KB), LRU replacement.
+// Size: 2^BW banks x 2^SW sets x WAYS ways x LINE bytes, LRU replacement.
+// WAYS: 1, 2, 4, 8, ..; LINE: 16, 32, 64 or 128; SW >= 1.
 //
-// A job reads up to LANES 32-bit words.  All tags are looked up and updated when the job
-// enters; missing lines are requested from memory at once and the job waits in a FIFO.
-// Lines come back in request order and are written into the data RAM when the job that
-// asked for them reaches the head of the FIFO, so older jobs still find the lines they
-// hit.  Memory latency is hidden as long as the FIFO holds enough jobs.
+// A job reads up to LANES 32-bit words.  All tags are looked up and updated when the job enters;
+// missing lines are requested from memory at once and the job waits in a FIFO.  Lines come back
+// in request order and are written into the data RAM when the job that asked for them reaches
+// the head of the FIFO, so older jobs still find the lines they hit.  Memory latency is hidden
+// as long as the FIFO holds enough jobs.  A job is queued after its last request, so memory must
+// take 2^BW requests without a line being fetched.
 //
-// Each bank delivers one line per clock.  Lanes that need two different lines of one bank
-// are served by extra passes; `fin` is set on the final pass of a job.
-module vg_cache import vg_pkg::*; #(parameter int LANES = 4, BW = 2, SW = 4, WAYS = 4, DEPTH = 64, T = 1) (
-  input  logic clk, rst_n, inval,                            // inval: forget everything (idle only)
-  input  logic enable,                                       // 0: every access misses (for measurements)
-  input  logic vi, output logic ri,
-  input  logic [LANES-1:0] lv,                               // lane used
-  input  logic [LANES-1:0][LAW-1:0] la,                      // line address
-  input  logic [LANES-1:0][BW:0] lb,                         // bank (upper bit unused, 0)
-  input  logic [LANES-1:0][SW-1:0] ls,                       // set
-  input  logic [LANES-1:0][8:0] lo,                          // bit offset inside the line
-  input  logic [T-1:0] ti,
-  output logic rq_v, input logic rq_r, output logic [LAW-1:0] rq_a,
-  input  logic rs_v, output logic rs_r, input logic [LW-1:0] rs_d,
-  output logic vo, input logic ro, output logic [LANES-1:0] lvo, output logic [LANES-1:0][31:0] q,
-  output logic fin, output logic [T-1:0] to, output logic busy,
-  output logic [3:0] n_hit, n_miss);                         // line look-ups in this clock
+// Each bank delivers one line per clock.  Lanes that need two different lines of one bank are
+// served by extra passes; fin is set on the final pass of a job.
+//
+// Stages:  1 choose a line per bank, read the tags    2 compare, update tags and ages
+//          3 send the misses, queue the job           4 fill, read the data RAM
+//          5 select bank and word
+//
+// Tags and data are in SRAMs outside of this module (ports t_* and d_*), one read and one write
+// port each: data is valid one clock after re and stays until the next re.  A word is never read
+// and written in the same clock, or the data read then is not used.  Valid bits and ages are
+// registers, because a draw forgets all lines in one clock.
+//==================================================================================================
 
-  localparam int NB = 1 << BW, NS = 1 << SW, WW = $clog2(WAYS);
+module vg_cache
+  import vg_pkg::*;
+#(
+  parameter  int LANES = 4,                 // words per job
+  parameter  int BW    = 2,                 // log2 of the banks
+  parameter  int SW    = 4,                 // log2 of the sets per bank
+  parameter  int WAYS  = 4,                 // ways
+  parameter  int LINE  = 64,                // bytes per line
+  parameter  int DEPTH = 64,                // jobs that can wait for memory
+  parameter  int T     = 1,                 // bits of the tag that travels along
+  localparam int NB    = 1 << BW,           // banks
+  localparam int WL    = $clog2(WAYS),      // log2 of the ways
+  localparam int OW    = $clog2(LINE) + 3,  // bits of a bit offset in a line
+  localparam int AW    = 35 - OW,           // bits of a line address
+  localparam int DW    = LINE * 8,          // bits per line
+  localparam int RAW   = SW + WL            // bits of a data RAM address: {set, way}
+) (
+  // clock, reset, control
+  input logic clk,
+  input logic rst_n,
+  input logic inval,   // forget everything (idle only)
+  input logic enable,  // 0: every access misses (for measurements)
+  // jobs
+  input  logic                     vi,
+  output logic                     ri,
+  input  logic [LANES-1:0]         lv,  // lane used
+  input  logic [LANES-1:0][AW-1:0] la,  // line address: byte address / LINE
+  input  logic [LANES-1:0][BW:0]   lb,  // bank (upper bit unused, 0)
+  input  logic [LANES-1:0][SW-1:0] ls,  // set
+  input  logic [LANES-1:0][OW-1:0] lo,  // bit offset inside the line
+  input  logic [T-1:0]             ti,  // tag, passed along
+  // memory: line requests, lines in the same order
+  output logic          rq_v,
+  input  logic          rq_r,
+  output logic [AW-1:0] rq_a,  // line address
+  input  logic          rs_v,
+  output logic          rs_r,
+  input  logic [DW-1:0] rs_d,
+  // results, one pass of a job per clock
+  output logic                   vo,
+  input  logic                   ro,
+  output logic [LANES-1:0]       lvo,  // lanes served by this pass
+  output logic [LANES-1:0][31:0] q,    // words, shifted so that bit offset lo is bit 0
+  output logic                   fin,  // last pass of the job
+  output logic [T-1:0]           to,
+  output logic                   busy,    // some stage is in use
+  output logic [3:0]             n_hit,   // line look-ups in this clock: hits
+  output logic [3:0]             n_miss,  // .. and misses
+  // tag SRAM: per bank 2^SW words of WAYS tags, one write enable per way
+  output logic [NB-1:0][WAYS-1:0]         t_we,
+  output logic [NB-1:0][SW-1:0]           t_wa,
+  output logic [NB-1:0][AW-1:0]           t_wd,
+  output logic [NB-1:0]                   t_re,
+  output logic [NB-1:0][SW-1:0]           t_ra,
+  input  logic [NB-1:0][WAYS-1:0][AW-1:0] t_rd,
+  // data SRAM: per bank 2^SW x WAYS lines; the line written is the same for all banks
+  output logic [NB-1:0]          d_we,
+  output logic [NB-1:0][RAW-1:0] d_wa,
+  output logic [DW-1:0]          d_wd,
+  output logic [NB-1:0]          d_re,
+  output logic [NB-1:0][RAW-1:0] d_ra,
+  input  logic [NB-1:0][DW-1:0]  d_rd
+);
+
+  localparam int NS = 1 << SW, WW = WAYS > 1 ? WL : 1;
+
   typedef struct packed {
-    logic [LANES-1:0]          lv;
-    logic [LANES-1:0][BW:0]    lb;
-    logic [LANES-1:0][8:0]     lo;
-    logic [NB-1:0]             bv, miss;                     // bank read; line comes from memory
-    logic [NB-1:0][SW+WW-1:0]  ba;                           // RAM address
-    logic                      fin;
-    logic [T-1:0]              t;
+    logic [LANES-1:0]         lv;        // lanes served by this pass
+    logic [LANES-1:0][BW:0]   lb;        // bank per lane
+    logic [LANES-1:0][OW-1:0] lo;        // bit offset per lane
+    logic [NB-1:0]            bv, miss;  // bank read; line comes from memory
+    logic [NB-1:0][RAW-1:0]   ba;        // RAM address
+    logic                     fin;       // last pass
+    logic [T-1:0]             t;         // ti of the job
   } ent_t;
 
-  // ---- tag look-up: one pass per clock ----------------------------------------------------------
-  logic [LAW-1:0]  tag [NB][NS][WAYS];
-  logic [NS-1:0][WAYS-1:0] val [NB];
-  logic [WW-1:0]   age [NB][NS][WAYS];                       // 0: most recently used
-  logic [LANES-1:0] left;                                    // lanes of the job not served yet
-  logic part;                                                // the job was split
-  wire [LANES-1:0] todo = part ? left : lv;
-  logic [LANES-1:0] take;
-  logic [NB-1:0] b_v, b_hit;
-  logic [NB-1:0][LAW-1:0] b_la;
-  logic [NB-1:0][SW-1:0] b_s;
-  logic [NB-1:0][WW-1:0] b_w;
+  // ---- 1: one line per bank, read the tags; one pass per clock ----------------------------------
+  logic [LANES-1:0]      left;  // lanes of the job not served yet
+  logic                  part;  // the job was split
+  wire [LANES-1:0]       todo = part ? left : lv;
+  logic [LANES-1:0]      take;  // lanes served by this pass
+  logic [NB-1:0]         b_v;   // bank read
+  logic [NB-1:0][AW-1:0] b_la;  // line wanted from the bank
+  logic [NB-1:0][SW-1:0] b_s;   // its set
+
+  // The first unserved lane of a bank chooses the line; lanes with the same line join it.
   always_comb begin
-    take = '0; b_v = '0; b_hit = '0; b_la = '0; b_s = '0; b_w = '0;
+    take = '0;
+    b_v = '0;
+    b_la = '0;
+    b_s = '0;
     for (int l = 0; l < LANES; l++)
       for (int b = 0; b < NB; b++)
         if (todo[l] && lb[l] == (BW+1)'(b)) begin
-          if (!b_v[b]) begin b_v[b] = 1'b1; b_la[b] = la[l]; b_s[b] = ls[l]; take[l] = 1'b1; end
-          else if (b_la[b] == la[l]) take[l] = 1'b1;
+          if (!b_v[b]) begin
+            b_v[b] = 1'b1;
+            b_la[b] = la[l];
+            b_s[b] = ls[l];
+            take[l] = 1'b1;
+          end else if (b_la[b] == la[l]) take[l] = 1'b1;
         end
-    for (int b = 0; b < NB; b++) begin
-      for (int w = 0; w < WAYS; w++) if (age[b][b_s[b]][w] == WW'(WAYS - 1)) b_w[b] = WW'(w);        // oldest
-      for (int w = 0; w < WAYS; w++)
-        if (enable && val[b][b_s[b]][w] && tag[b][b_s[b]][w] == b_la[b]) begin b_hit[b] = 1'b1; b_w[b] = WW'(w); end
-    end
   end
-  wire done = (todo & ~take) == 0;
-  logic p_v, p_r;
-  wire  go = vi && p_r;
-  assign ri = p_r && done;
-  always_comb begin
-    n_hit = '0; n_miss = '0;
-    for (int b = 0; b < NB; b++) if (go && b_v[b]) begin
-      if (b_hit[b]) n_hit = n_hit + 1'b1; else n_miss = n_miss + 1'b1;
-    end
-  end
+
+  wire  done = (todo & ~take) == 0;
+  logic a_v, a_r;
+  wire  go = vi && a_r;
+  assign ri = a_r && done;
+
   always_ff @(posedge clk or negedge rst_n)
     if (!rst_n) begin
-      part <= 1'b0; left <= '0;
-      for (int b = 0; b < NB; b++) begin
-        val[b] <= '0;
-        for (int s = 0; s < NS; s++) for (int w = 0; w < WAYS; w++) age[b][s][w] <= WW'(w);
-      end
-    end else begin
-      if (go) begin part <= !done; left <= todo & ~take; end
-      for (int b = 0; b < NB; b++) begin
-        if (inval) val[b] <= '0;
-        else if (go && b_v[b]) begin
-          val[b][b_s[b]][b_w[b]] <= 1'b1;
-          for (int w = 0; w < WAYS; w++)
-            if (WW'(w) == b_w[b]) age[b][b_s[b]][w] <= '0;
-            else if (age[b][b_s[b]][w] < age[b][b_s[b]][b_w[b]]) age[b][b_s[b]][w] <= age[b][b_s[b]][w] + 1'b1;
-        end
-      end
+      part <= 1'b0;
+      left <= '0;
+    end else if (go) begin
+      part <= !done;
+      left <= todo & ~take;
     end
-  always_ff @(posedge clk)
-    for (int b = 0; b < NB; b++) if (go && b_v[b]) tag[b][b_s[b]][b_w[b]] <= b_la[b];
 
-  // ---- send the misses, one per clock, then queue the job -------------------------------------------
-  ent_t p;
-  logic [NB-1:0] p_m;                                        // misses still to send
-  logic [NB-1:0][LAW-1:0] p_la;
-  logic f_r;
-  logic [NB-1:0] p_one;
-  assign p_one = p_m & (~p_m + 1'b1);
-  wire p_more = (p_m & ~p_one) != 0;
-  assign rq_v = p_v && p_m != 0 && (p_more || f_r);
-  always_comb begin
-    rq_a = '0;
-    for (int b = 0; b < NB; b++) if (p_one[b]) rq_a |= p_la[b];
-  end
-  wire p_go = p_v && f_r && !p_more && (p_m == 0 || rq_r);
-  assign p_r = !p_v || p_go;
+  always_comb
+    for (int b = 0; b < NB; b++) begin
+      t_re[b] = go && b_v[b];
+      t_ra[b] = b_s[b];
+    end
+
+  // ---- 2: compare, choose the way, update tags and ages -----------------------------------------
+  logic [NS-1:0][WAYS-1:0] val [NB];            // line valid
+  logic [WW-1:0]           age [NB][NS][WAYS];  // 0: most recently used
+  ent_t                    a;
+  logic [NB-1:0][AW-1:0]   a_la;
+  logic [NB-1:0][SW-1:0]   a_s;
   always_ff @(posedge clk or negedge rst_n)
-    if (!rst_n) p_v <= 1'b0; else if (p_r) p_v <= vi;
+    if (!rst_n) a_v <= 1'b0;
+    else if (a_r) a_v <= vi;
+
   always_ff @(posedge clk)
     if (go) begin
-      p.lv <= take; p.lb <= lb; p.lo <= lo; p.bv <= b_v; p.miss <= b_v & ~b_hit; p.fin <= done; p.t <= ti;
-      for (int b = 0; b < NB; b++) p.ba[b] <= {b_s[b], b_w[b]};
-      p_m <= b_v & ~b_hit; p_la <= b_la;
+      a.lv <= take;
+      a.lb <= lb;
+      a.lo <= lo;
+      a.bv <= b_v;
+      a.fin <= done;
+      a.t <= ti;
+      a.miss <= '0;
+      a.ba <= '0;
+      a_la <= b_la;
+      a_s <= b_s;
+    end
+
+  // the tags read are out of date when the job ahead changed the same set in that clock
+  logic [NB-1:0]                   fw;  // use fw_d instead of the SRAM output
+  logic [NB-1:0][WAYS-1:0][AW-1:0] fw_d, tq;
+  logic [NB-1:0]                   b_hit;  // line is in the cache
+  logic [NB-1:0][WW-1:0]           b_w;    // its way, or the way to replace
+
+  always_comb begin
+    b_hit = '0;
+    b_w = '0;
+    // tq: tags of the set; compare, and take the oldest way on a miss
+    for (int b = 0; b < NB; b++) begin
+      tq[b] = fw[b] ? fw_d[b] : t_rd[b];
+      // oldest
+      for (int w = 0; w < WAYS; w++)
+        if (age[b][a_s[b]][w] == WW'(WAYS - 1)) b_w[b] = WW'(w);
+      for (int w = 0; w < WAYS; w++)
+        if (enable && val[b][a_s[b]][w] && tq[b][w] == a_la[b]) begin
+          b_hit[b] = 1'b1;
+          b_w[b] = WW'(w);
+        end
+    end
+  end
+
+  logic p_v, p_r;
+  wire  a_go = a_v && p_r;
+  assign a_r = !a_v || a_go;
+
+  always_comb begin
+    n_hit = '0;
+    n_miss = '0;
+    // a miss writes its tag at once: later jobs hit the line while it is on its way
+    for (int b = 0; b < NB; b++) begin
+      if (a_go && a.bv[b]) begin
+        if (b_hit[b]) n_hit = n_hit + 1'b1;
+        else n_miss = n_miss + 1'b1;
+      end
+      t_wa[b] = a_s[b];
+      t_wd[b] = a_la[b];
+      for (int w = 0; w < WAYS; w++) t_we[b][w] = a_go && a.bv[b] && !b_hit[b] && b_w[b] == WW'(w);
+    end
+  end
+
+  always_ff @(posedge clk)
+    for (int b = 0; b < NB; b++)
+      if (t_re[b]) begin
+        fw[b] <= t_we[b] != 0 && t_wa[b] == t_ra[b];
+        for (int w = 0; w < WAYS; w++) fw_d[b][w] <= t_we[b][w] ? t_wd[b] : tq[b][w];
+      end
+
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n)
+      for (int b = 0; b < NB; b++) begin
+        val[b] <= '0;
+        for (int s = 0; s < NS; s++)
+          for (int w = 0; w < WAYS; w++) age[b][s][w] <= WW'(w);
+      end
+    else
+      // the way used becomes the youngest; ways that were younger get one older
+      for (int b = 0; b < NB; b++) begin
+        if (inval) val[b] <= '0;
+        else if (a_go && a.bv[b]) begin
+          val[b][a_s[b]][b_w[b]] <= 1'b1;
+          for (int w = 0; w < WAYS; w++)
+            if (WW'(w) == b_w[b]) age[b][a_s[b]][w] <= '0;
+            else if (age[b][a_s[b]][w] < age[b][a_s[b]][b_w[b]])
+              age[b][a_s[b]][w] <= age[b][a_s[b]][w] + 1'b1;
+        end
+      end
+
+  // ---- 3: send the misses, one per clock, then queue the job ------------------------------------
+  ent_t                  p;
+  logic [NB-1:0]         p_m;  // misses still to send
+  logic [NB-1:0][AW-1:0] p_la;
+  logic                  f_r;
+  logic [NB-1:0]         p_one;  // miss sent in this clock
+  assign p_one = p_m & (~p_m + 1'b1);
+  wire p_more = (p_m & ~p_one) != 0;  // .. and it is not the last one
+  assign rq_v = p_v && p_m != 0 && (p_more || f_r);
+
+  always_comb begin
+    rq_a = '0;
+    for (int b = 0; b < NB; b++)
+      if (p_one[b]) rq_a |= p_la[b];
+  end
+
+  wire p_go = p_v && f_r && !p_more && (p_m == 0 || rq_r);
+  // the job moves on with its last request
+  assign p_r = !p_v || p_go;
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) p_v <= 1'b0;
+    else if (p_r) p_v <= a_v;
+
+  always_ff @(posedge clk)
+    if (a_go) begin
+      p <= a;
+      p.miss <= a.bv & ~b_hit;
+      for (int b = 0; b < NB; b++) p.ba[b] <= RAW'((32'(a_s[b]) << WL) | 32'(b_w[b]));
+      p_m <= a.bv & ~b_hit;
+      p_la <= a_la;
     end else if (rq_v && rq_r) p_m <= p_m & ~p_one;
 
-  ent_t h;
-  logic h_v, h_r;
+  ent_t                   h;
+  logic                   h_v, h_r;  // job at the head of the FIFO
   logic [$clog2(DEPTH):0] cnt;
-  vg_fifo #(.W($bits(ent_t)), .D(DEPTH)) u_f (.clk, .rst_n, .clr(1'b0), .vi(p_go), .ri(f_r), .d(p), .vo(h_v), .ro(h_r), .q(h), .cnt);
 
-  // ---- fill, one line per clock, then read ------------------------------------------------------------
-  logic [NB-1:0] h_done;                                     // lines already written
-  wire [NB-1:0] h_m = h.miss & ~h_done, h_one = h_m & (~h_m + 1'b1);
-  assign rs_r = h_v && h_m != 0 && (!r_v || ce);             // the job ahead must have read its lines
+  vg_fifo #(.W($bits(ent_t)), .D(DEPTH)) u_f (
+    .clk,
+    .rst_n,
+    .clr (1'b0),
+    .vi  (p_go),
+    .ri  (f_r),
+    .d   (p),
+    .vo  (h_v),
+    .ro  (h_r),
+    .q   (h),
+    .cnt
+  );
+
+  // ---- 4: fill, one line per clock, then read ---------------------------------------------------
+  ent_t          r, s;
+  logic          r_v, ce;
+  logic [NB-1:0] h_done;  // lines already written
+  wire [NB-1:0]  h_m = h.miss & ~h_done, h_one = h_m & (~h_m + 1'b1);
+  logic          clash;  // the job ahead reads the very line to be replaced
+
+  // the read of the job ahead must be over before its line is replaced
+  always_comb begin
+    clash = 1'b0;
+    for (int b = 0; b < NB; b++)
+      if (r_v && r.bv[b] && h_one[b] && r.ba[b] == h.ba[b]) clash = 1'b1;
+  end
+
+  // the job ahead must have read its lines
+  assign rs_r = h_v && h_m != 0 && (!r_v || ce) && !clash;
   wire fill = rs_v && rs_r;
-  logic r_v, ce;
-  wire h_ok = (h_m & ~h_one) == 0 && (h_m == 0 || fill);     // complete after this clock
+  wire h_ok = (h_m & ~h_one) == 0 && (h_m == 0 || fill);  // complete after this clock
   assign h_r = h_ok && (!r_v || ce);
+
   always_ff @(posedge clk or negedge rst_n)
     if (!rst_n) h_done <= '0;
     else if (h_v && h_r) h_done <= '0;
     else if (fill) h_done <= h_done | h_one;
-  ent_t r, s;
+
   always_ff @(posedge clk or negedge rst_n)
-    if (!rst_n) r_v <= 1'b0; else if (!r_v || ce) r_v <= h_v && h_ok;
-  always_ff @(posedge clk) if (!r_v || ce) r <= h;
-  logic [LW-1:0] bq [NB];
-  for (genvar b = 0; b < NB; b++) begin : g_b
-    vg_ram #(.W(LW), .D(NS * WAYS)) u_d (.clk, .we(fill && h_one[b]), .wa(h.ba[b]), .wd(rs_d),
-      .re(ce && r_v && r.bv[b]), .ra(r.ba[b]), .rd(bq[b]));
-  end
-  // ---- select the bank, then the word ------------------------------------------------------------------
+    if (!rst_n) r_v <= 1'b0;
+    else if (!r_v || ce) r_v <= h_v && h_ok;
+  always_ff @(posedge clk)
+    if (!r_v || ce) r <= h;
+  assign d_wd = rs_d;
+
+  always_comb
+    for (int b = 0; b < NB; b++) begin
+      d_we[b] = fill && h_one[b];
+      d_wa[b] = h.ba[b];
+      d_re[b] = ce && r_v && r.bv[b];
+      d_ra[b] = r.ba[b];
+    end
+
+  // ---- 5: select the bank, then the word --------------------------------------------------------
   logic [2:0] v;
-  logic pb;
+  logic       pb;
   vg_vpipe #(2) u_v (.clk, .rst_n, .ce, .vi(r_v), .vo, .busy(pb), .v);
   assign ce = !vo || ro;
-  always_ff @(posedge clk) if (ce) begin
-    s <= r;
-    for (int l = 0; l < LANES; l++) begin
-      logic [LW-1:0] ln;
-      ln = '0;
-      for (int b = 0; b < NB; b++) if (s.lb[l] == (BW+1)'(b)) ln |= bq[b];
-      q[l] <= 32'(ln[{s.lo[l][8:5], 5'd0} +: 32] >> s.lo[l][4:0]);
+
+  always_ff @(posedge clk)
+    if (ce) begin
+      s <= r;
+      for (int l = 0; l < LANES; l++) begin
+        logic [DW-1:0] ln;
+        ln = '0;
+        for (int b = 0; b < NB; b++)
+          if (s.lb[l] == (BW+1)'(b)) ln |= d_rd[b];
+        q[l] <= 32'(ln[{s.lo[l][OW-1:5], 5'd0} +: 32] >> s.lo[l][4:0]);
+      end
+      lvo <= s.lv;
+      fin <= s.fin;
+      to <= s.t;
     end
-    lvo <= s.lv; fin <= s.fin; to <= s.t;
-  end
-  assign busy = p_v || h_v || r_v || pb;
-  wire unused = &{1'b0, cnt, v, s.bv, s.miss, s.ba};
+
+  assign busy = a_v || p_v || h_v || r_v || pb;
+  wire unused = &{1'b0, cnt, v, s.bv, s.miss, s.ba, a.miss, a.ba};
 endmodule

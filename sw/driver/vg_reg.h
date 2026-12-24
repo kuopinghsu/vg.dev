@@ -212,12 +212,14 @@
 #define VG_STATUS_IDLE          (1u << 0)   /* 1 = accelerator is idle        */
 #define VG_STATUS_FE_BUSY       (1u << 1)   /* Front-End busy                 */
 #define VG_STATUS_BE_BUSY       (1u << 2)   /* Back-End busy                  */
-#define VG_STATUS_ERROR         (1u << 31)  /* Error flag                     */
+#define VG_STATUS_BUS_ERROR     (1u << 30)  /* .. caused by an AXI error response */
+#define VG_STATUS_ERROR         (1u << 31)  /* Last operation failed; 0 while busy */
 
 /* VG_REG_IRQ_STATUS / VG_REG_IRQ_ENABLE */
 #define VG_IRQ_DONE             (1u << 0)   /* Frame/path render complete     */
 #define VG_IRQ_FE_DONE          (1u << 1)   /* Front-End done                 */
 #define VG_IRQ_BE_DONE          (1u << 2)   /* Back-End done                  */
+#define VG_IRQ_BUS_ERROR        (1u << 30)  /* Error caused by an AXI response, with VG_IRQ_ERROR */
 #define VG_IRQ_ERROR            (1u << 31)  /* Error                          */
 
 /* Pixel format names (VGImageFormat subset); vg_setup_format() in vg_setup.h

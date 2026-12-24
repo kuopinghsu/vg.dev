@@ -1,211 +1,469 @@
-// vg_top.sv - OpenVG accelerator: AXI4-Lite registers, AXI4 master, one interrupt.
+//==================================================================================================
+// File    : vg_top.sv
+// Project : OpenVG 1.1 accelerator
+// Module  : vg_top
+// Purpose : OpenVG accelerator with its SRAMs and reset synchroniser
+// Contains: vg_core, vg_rst_sync, one vg_sram for every memory
 //
-//   registers -> front end -> edge store -> rasteriser -+-> dispatch -> mask -> shade -> split -> blend -> memory
-//                                       coverage resolve +
-module vg_top import vg_pkg::*; #(parameter int EAW = 12, LANES = 16, CSW = 4, CWAYS = 4) (
-  input  logic clk, rst_n,
-  input  logic s_awvalid, output logic s_awready, input logic [14:0] s_awaddr,
-  input  logic s_wvalid, output logic s_wready, input logic [31:0] s_wdata, input logic [3:0] s_wstrb,    // whole words only
-  output logic s_bvalid, input logic s_bready, output logic [1:0] s_bresp,
-  input  logic s_arvalid, output logic s_arready, input logic [14:0] s_araddr,
-  output logic s_rvalid, input logic s_rready, output logic [31:0] s_rdata, output logic [1:0] s_rresp,
+// This is the block to integrate: AXI4-Lite registers, AXI4 master, one interrupt.  For silicon
+// replace vg_sram by the macros of the process; for macros outside of the block use vg_core
+// directly.
+//
+// One clock domain.  All inputs but rst_n are synchronous to clk.  rst_n may change at any time;
+// vg_rst_sync releases the core RST_STAGES clocks later.
+//==================================================================================================
+
+module vg_top
+  import vg_pkg::*;
+#(
+  parameter int EAW   = 12,  // edge store: 2^EAW edges
+  parameter int LANES = 16,  // samples tested per clock: 8, 16, 32
+  // texture cache, 4 banks
+  parameter int TC_SIZE = 16384,  // bytes, a power of 2
+  parameter int TC_WAYS = 4,      // ways: 1, 2, 4, 8, 16
+  parameter int TC_LINE = 64,     // bytes per line: 16, 32, 64, 128
+  // mask cache, 1 bank
+  parameter int MC_SIZE = 1024,  // bytes, a power of 2
+  parameter int MC_WAYS = 2,     // ways
+  parameter int MC_LINE = 64,    // bytes per line
+  // FIFOs of the memory interface, powers of 2
+  parameter int TC_RD  = 2048 / TC_LINE,  // texture lines in flight, 4 to 128
+  parameter int DST_RD = 16,              // destination lines in flight, 2 to 128
+  parameter int RQD    = 4,               // read requests
+  parameter int WQD    = 16,              // lines to write, 2 to 128
+  // reset
+  parameter int RST_STAGES = 2,  // flip-flops of the reset synchroniser, at least 2
+  // derived: SRAM sizes
+  localparam int TC_SW  = $clog2(TC_SIZE / (4 * TC_WAYS * TC_LINE)),  // log2 of the sets per bank
+  localparam int TC_AW  = 32 - $clog2(TC_LINE),                      // bits of a line address (tag)
+  localparam int TC_RAW = TC_SW + $clog2(TC_WAYS),                    // address bits of a line SRAM
+  localparam int TC_DW  = 8 * TC_LINE,                                // bits per line
+  localparam int MC_SW  = $clog2(MC_SIZE / (MC_WAYS * MC_LINE)),      // the same for the mask cache
+  localparam int MC_AW  = 32 - $clog2(MC_LINE),
+  localparam int MC_RAW = MC_SW + $clog2(MC_WAYS),
+  localparam int MC_DW  = 8 * MC_LINE,
+  // link: valid, edge number, last tile column
+  localparam int LKW = EAW + 1 + $clog2(MAX_DIM / TILE_W)
+) (
+  // clock and reset
+  input logic clk,    // all flip-flops use the rising edge
+  input logic rst_n,  // active low, asynchronous; may be released at any time
+  // AXI4-Lite slave: write address and data are taken in the same clock
+  input  logic        s_awvalid,
+  output logic        s_awready,
+  input  logic [14:0] s_awaddr,  // byte address, whole words only
+  input  logic        s_wvalid,
+  output logic        s_wready,
+  input  logic [31:0] s_wdata,
+  input  logic [3:0]  s_wstrb,  // not used: every write is a whole word
+  output logic        s_bvalid,
+  input  logic        s_bready,
+  output logic [1:0]  s_bresp,  // always OKAY
+  // AXI4-Lite slave: one read at a time
+  input  logic        s_arvalid,
+  output logic        s_arready,
+  input  logic [14:0] s_araddr,  // byte address
+  output logic        s_rvalid,
+  input  logic        s_rready,
+  output logic [31:0] s_rdata,
+  output logic [1:0]  s_rresp,  // always OKAY
+  // interrupt, level, high while an enabled bit of IRQ_STATUS is set
   output logic irq,
-  output logic m_arvalid, input logic m_arready, output logic [31:0] m_araddr, output logic [3:0] m_arid, output logic [7:0] m_arlen,
-  output logic [2:0] m_arsize, output logic [1:0] m_arburst,
-  input  logic m_rvalid, output logic m_rready, input logic [127:0] m_rdata, input logic [3:0] m_rid, input logic m_rlast, input logic [1:0] m_rresp,
-  output logic m_awvalid, input logic m_awready, output logic [31:0] m_awaddr, output logic [3:0] m_awid, output logic [7:0] m_awlen,
-  output logic [2:0] m_awsize, output logic [1:0] m_awburst,
-  output logic m_wvalid, input logic m_wready, output logic [127:0] m_wdata, output logic [15:0] m_wstrb, output logic m_wlast,
-  input  logic m_bvalid, output logic m_bready, input logic [3:0] m_bid, input logic [1:0] m_bresp);
+  // AXI4 master, 128 bits, INCR bursts of 1 to 8 beats: read address
+  output logic        m_arvalid,
+  input  logic        m_arready,
+  output logic [31:0] m_araddr,
+  output logic [3:0]  m_arid,     // client number, 0 to 5
+  output logic [7:0]  m_arlen,    // beats - 1
+  output logic [2:0]  m_arsize,   // always 16 bytes per beat
+  output logic [1:0]  m_arburst,  // always INCR
+  // AXI4 master: read data; data of different IDs may be interleaved
+  input  logic         m_rvalid,
+  output logic         m_rready,  // always 1
+  input  logic [127:0] m_rdata,
+  input  logic [3:0]   m_rid,
+  input  logic         m_rlast,
+  input  logic [1:0]   m_rresp,  // not used
+  // AXI4 master: write address, bursts of 1 to 4 beats
+  output logic        m_awvalid,
+  input  logic        m_awready,
+  output logic [31:0] m_awaddr,
+  output logic [3:0]  m_awid,     // client number, 0 to 2
+  output logic [7:0]  m_awlen,    // beats - 1
+  output logic [2:0]  m_awsize,   // always 16 bytes per beat
+  output logic [1:0]  m_awburst,  // always INCR
+  // AXI4 master: write data
+  output logic         m_wvalid,
+  input  logic         m_wready,
+  output logic [127:0] m_wdata,
+  output logic [15:0]  m_wstrb,
+  output logic         m_wlast,
+  // AXI4 master: write response
+  input  logic       m_bvalid,
+  output logic       m_bready,  // always 1
+  input  logic [3:0] m_bid,
+  input  logic [1:0] m_bresp  // not used
+);
 
-  // ==== AXI4-Lite slave ================================================================================
-  logic wr_v, wr_r;
-  logic [31:0] rd_d;
-  logic rpend;
-  assign wr_v = s_awvalid && s_wvalid && (!s_bvalid || s_bready);
-  assign s_awready = wr_v && wr_r;
-  assign s_wready  = wr_v && wr_r;
-  assign s_bresp = 2'b00; assign s_rresp = 2'b00;
-  assign s_arready = init_done && !rpend && !s_rvalid;
-  always_ff @(posedge clk or negedge rst_n)
-    if (!rst_n) begin s_bvalid <= 1'b0; s_rvalid <= 1'b0; rpend <= 1'b0; end
-    else begin
-      if (wr_v && wr_r) s_bvalid <= 1'b1; else if (s_bready) s_bvalid <= 1'b0;
-      rpend <= s_arvalid && s_arready;
-      if (rpend) s_rvalid <= 1'b1; else if (s_rready) s_rvalid <= 1'b0;
-    end
-  always_ff @(posedge clk) if (rpend) s_rdata <= rd_d;
+  // ---- SRAM signals: we wa wd write, re ra rd read ----------------------------------------------
+  // texture cache tags
+  logic [3:0][TC_WAYS-1:0]            tct_we;
+  logic [3:0][TC_SW-1:0]              tct_wa;
+  logic [3:0][TC_AW-1:0]              tct_wd;
+  logic [3:0]                         tct_re;
+  logic [3:0][TC_SW-1:0]              tct_ra;
+  logic [3:0][TC_WAYS-1:0][TC_AW-1:0] tct_rd;
+  // texture cache lines
+  logic [3:0]             tcd_we;
+  logic [3:0][TC_RAW-1:0] tcd_wa;
+  logic [TC_DW-1:0]       tcd_wd;
+  logic [3:0]             tcd_re;
+  logic [3:0][TC_RAW-1:0] tcd_ra;
+  logic [3:0][TC_DW-1:0]  tcd_rd;
+  // mask cache tags
+  logic [MC_WAYS-1:0]            mct_we;
+  logic [MC_SW-1:0]              mct_wa;
+  logic [MC_AW-1:0]              mct_wd;
+  logic                          mct_re;
+  logic [MC_SW-1:0]              mct_ra;
+  logic [MC_WAYS-1:0][MC_AW-1:0] mct_rd;
+  // mask cache lines
+  logic              mcd_we;
+  logic [MC_RAW-1:0] mcd_wa;
+  logic [MC_DW-1:0]  mcd_wd;
+  logic              mcd_re;
+  logic [MC_RAW-1:0] mcd_ra;
+  logic [MC_DW-1:0]  mcd_rd;
+  // edges
+  logic              edg_we;
+  logic [EAW-1:0]    edg_wa;
+  logic [EDGE_W-1:0] edg_wd;
+  logic              edg_re;
+  logic [EAW-1:0]    edg_ra;
+  logic [EDGE_W-1:0] edg_rd;
+  // links of the edge lists
+  logic           lnk_we;
+  logic [EAW-1:0] lnk_wa;
+  logic [LKW-1:0] lnk_wd;
+  logic           lnk_re;
+  logic [EAW-1:0] lnk_ra;
+  logic [LKW-1:0] lnk_rd;
+  // winding deltas
+  logic [1:0][NSMP-1:0]       wnd_we;
+  logic [1:0][NSMP-1:0][8:0]  wnd_wa;
+  logic [1:0][NSMP-1:0][15:0] wnd_wd;
+  logic [1:0][NSMP-1:0]       wnd_re;
+  logic [1:0][NSMP-1:0][8:0]  wnd_ra;
+  logic [1:0][NSMP-1:0][15:0] wnd_rd;
+  // gradient stops as written
+  logic        stp_we;
+  logic [11:0] stp_wa;
+  logic [32:0] stp_wd;
+  logic        stp_re;
+  logic [11:0] stp_ra;
+  logic [32:0] stp_rd;
+  // gradient intervals
+  logic                   rmp_we;
+  logic [8:0]             rmp_wa;
+  logic [RAMP_W-1:0]      rmp_wd;
+  logic                   rmp_re;
+  logic [1:0][8:0]        rmp_ra;
+  logic [1:0][RAMP_W-1:0] rmp_rd;
+  // destination lines, wm: bits to write
+  logic [1:0]         dst_we;
+  logic [1:0][3:0]    dst_wa;
+  logic [1:0][LW-1:0] dst_wm;
+  logic [1:0][LW-1:0] dst_wd;
+  logic               dst_re;
+  logic [3:0]         dst_ra;
+  logic [1:0][LW-1:0] dst_rd;
+  // copy of the registers
+  logic        reg_we;
+  logic [10:0] reg_wa;
+  logic [31:0] reg_wd;
+  logic        reg_re;
+  logic [10:0] reg_ra;
+  logic [31:0] reg_rd;
 
-  // ==== registers =======================================================================================
-  draw_t cfg;
-  logic [5:0][31:0] mtx;
-  logic [31:0] p_scale, p_bias, n_edges;
-  logic [31:0][3:0][XW-1:0] rect;
-  logic signed [5:0][MF+28:0] gm;
-  logic signed [31:0] g_rho;
-  logic signed [RF+1:0] g_fx, g_fy;
-  logic signed [RF+10:0] g_d;
-  col_t solid_raw, solid;
-  logic signed [3:0][23:0] xf_s;
-  logic signed [3:0][CF+1:0] xf_b;
-  tex_t [1:0] tcfg;
-  level_t [1:0][MAX_MIP-1:0] tlvl;
-  logic signed [1:0][8:0][MF+28:0] tm;
-  col_t [1:0] tfill_raw, tfill;
-  logic rw_we, ramp_dirty, ramp_go, ramp_busy, ramp_done, cache_en, go_path, go_clear, go_resolve, busy, done, err, init_done;
-  logic [8:0] rw_n;
-  logic [2:0] rw_k;
-  logic [32:0] rw_d;
-  logic [3:0] n_hit, n_miss;
-  vg_regs u_regs (.clk, .rst_n, .wr_v, .wr_r, .wr_a(s_awaddr), .wr_d(s_wdata), .rd_a(s_araddr), .rd_d, .init_done, .cfg, .mtx, .p_scale, .p_bias, .rect, .gm, .g_rho, .g_fx, .g_fy, .g_d,
-    .solid_raw, .xf_s, .xf_b, .tcfg, .tlvl, .tm, .tfill_raw, .rw_we, .rw_n, .rw_k, .rw_d, .ramp_dirty, .ramp_done, .cache_en, .go_path, .go_clear, .go_resolve,
-    .busy, .done, .err, .n_edges(resolving ? 32'd0 : n_edges), .n_hit, .n_miss, .irq);
+  // ---- reset ------------------------------------------------------------------------------------
+  logic core_rst_n;
 
-  // ==== memory clients =====================================================================================
-  localparam int R_PATH = 0, R_EDGE = 1, R_COV = 2, R_MASK = 3, R_TEX = 4, R_DST = 5, NR = 6;
-  localparam int W_EDGE = 0, W_COV = 1, W_DST = 2, NW = 3;
-  logic [NR-1:0] rq_v, rq_r, rs_v, rs_r;
-  logic [NR-1:0][LAW-1:0] rq_a;
-  logic [NR-1:0][LW-1:0] rs_d;
-  logic [NW-1:0] wq_v, wq_r, w_done, w_idle;
-  logic [NW-1:0][LAW-1:0] wq_a;
-  logic [NW-1:0][LW-1:0] wq_d;
-  logic [NW-1:0][LINE_B-1:0] wq_s;
-  logic mem_busy;
-  vg_mem #(.NR(NR), .NW(NW), .RD({7'd16, 7'd32, 7'd4, 7'd4, 7'd16, 7'd4})) u_mem (.clk, .rst_n, .rq_v, .rq_r, .rq_a, .rs_v, .rs_r, .rs_d, .wq_v, .wq_r, .wq_a, .wq_d, .wq_s, .w_done, .w_idle, .busy(mem_busy),
-    .m_arvalid, .m_arready, .m_araddr, .m_arid, .m_arlen, .m_arsize, .m_arburst, .m_rvalid, .m_rready, .m_rdata, .m_rid, .m_rlast, .m_rresp,
-    .m_awvalid, .m_awready, .m_awaddr, .m_awid, .m_awlen, .m_awsize, .m_awburst, .m_wvalid, .m_wready, .m_wdata, .m_wstrb, .m_wlast, .m_bvalid, .m_bready, .m_bid, .m_bresp);
+  vg_rst_sync #(.STAGES(RST_STAGES)) u_rst (.clk, .arst_n (rst_n), .rst_n (core_rst_n));
 
-  // ==== control ===============================================================================================
-  typedef enum logic [2:0] { C_IDLE, C_START, C_RUN, C_FLUSH, C_END } ctl_e;
-  ctl_e cs;
-  logic clearing, resolving, start, src_done, front_busy, pix_busy, rop_idle, t_done;
-  logic ready;                                               // set-up complete
-  wire sink = cfg.sink && !resolving;
-  assign start = cs == C_START;
-  assign busy  = cs != C_IDLE || go_path || go_clear || go_resolve;
-  assign done  = cs == C_END;
-  always_ff @(posedge clk or negedge rst_n)
-    if (!rst_n) begin cs <= C_IDLE; clearing <= 1'b0; resolving <= 1'b0; src_done <= 1'b0; end
-    else unique case (cs)
-      C_IDLE:  if (go_path || go_clear || go_resolve) begin clearing <= go_clear; resolving <= go_resolve; cs <= C_START; end
-      C_START: begin src_done <= resolving; cs <= C_RUN; end
-      C_RUN: begin
-        if (t_done) src_done <= 1'b1;
-        if (src_done && ready && !front_busy && !pix_busy) cs <= C_FLUSH;
-      end
-      C_FLUSH: if (rop_idle && !mem_busy) cs <= C_END;
-      default: cs <= C_IDLE;
-    endcase
+  // ---- the core ---------------------------------------------------------------------------------
+  vg_core #(
+    .EAW     (EAW),
+    .LANES   (LANES),
+    .TC_SIZE (TC_SIZE),
+    .TC_WAYS (TC_WAYS),
+    .TC_LINE (TC_LINE),
+    .MC_SIZE (MC_SIZE),
+    .MC_WAYS (MC_WAYS),
+    .MC_LINE (MC_LINE),
+    .TC_RD   (TC_RD),
+    .DST_RD  (DST_RD),
+    .RQD     (RQD),
+    .WQD     (WQD)
+  ) u_core (
+    .clk,
+    .rst_n (core_rst_n),
+    .s_awvalid,
+    .s_awready,
+    .s_awaddr,
+    .s_wvalid,
+    .s_wready,
+    .s_wdata,
+    .s_wstrb,
+    .s_bvalid,
+    .s_bready,
+    .s_bresp,
+    .s_arvalid,
+    .s_arready,
+    .s_araddr,
+    .s_rvalid,
+    .s_rready,
+    .s_rdata,
+    .s_rresp,
+    .irq,
+    .m_arvalid,
+    .m_arready,
+    .m_araddr,
+    .m_arid,
+    .m_arlen,
+    .m_arsize,
+    .m_arburst,
+    .m_rvalid,
+    .m_rready,
+    .m_rdata,
+    .m_rid,
+    .m_rlast,
+    .m_rresp,
+    .m_awvalid,
+    .m_awready,
+    .m_awaddr,
+    .m_awid,
+    .m_awlen,
+    .m_awsize,
+    .m_awburst,
+    .m_wvalid,
+    .m_wready,
+    .m_wdata,
+    .m_wstrb,
+    .m_wlast,
+    .m_bvalid,
+    .m_bready,
+    .m_bid,
+    .m_bresp,
+    .tct_we,
+    .tct_wa,
+    .tct_wd,
+    .tct_re,
+    .tct_ra,
+    .tct_rd,
+    .tcd_we,
+    .tcd_wa,
+    .tcd_wd,
+    .tcd_re,
+    .tcd_ra,
+    .tcd_rd,
+    .mct_we,
+    .mct_wa,
+    .mct_wd,
+    .mct_re,
+    .mct_ra,
+    .mct_rd,
+    .mcd_we,
+    .mcd_wa,
+    .mcd_wd,
+    .mcd_re,
+    .mcd_ra,
+    .mcd_rd,
+    .edg_we,
+    .edg_wa,
+    .edg_wd,
+    .edg_re,
+    .edg_ra,
+    .edg_rd,
+    .lnk_we,
+    .lnk_wa,
+    .lnk_wd,
+    .lnk_re,
+    .lnk_ra,
+    .lnk_rd,
+    .wnd_we,
+    .wnd_wa,
+    .wnd_wd,
+    .wnd_re,
+    .wnd_ra,
+    .wnd_rd,
+    .stp_we,
+    .stp_wa,
+    .stp_wd,
+    .stp_re,
+    .stp_ra,
+    .stp_rd,
+    .rmp_we,
+    .rmp_wa,
+    .rmp_wd,
+    .rmp_re,
+    .rmp_ra,
+    .rmp_rd,
+    .dst_we,
+    .dst_wa,
+    .dst_wm,
+    .dst_wd,
+    .dst_re,
+    .dst_ra,
+    .dst_rd,
+    .reg_we,
+    .reg_wa,
+    .reg_wd,
+    .reg_re,
+    .reg_ra,
+    .reg_rd
+  );
 
-  // ---- set-up: ramp table, fill colours, solid paint, constant source colour ------------------------------------
-  typedef enum logic [2:0] { U_IDLE, U_RAMP, U_FILL0, U_FILL1, U_SOLID, U_SRC, U_WAIT } ust_e;
-  ust_e us;
-  logic su, su_v, su_vo, su_sent, cs_v;
-  col_t su_d, su_q, src, sh_s;
-  cs_t  su_to;
-  chan_t [2:0] srca, sh_a;
-  logic sh_v, sh_r, sh_pr;
-  wire grad = cfg.paint == PT_LINEAR || cfg.paint == PT_RADIAL;
-  wire src_const = !cfg.image_en && cfg.paint == PT_SOLID;
-  wire need_su = us == U_FILL0 ? cfg.image_en : us == U_FILL1 ? cfg.paint == PT_PATTERN : us == U_SOLID && cfg.paint == PT_SOLID;
-  assign su    = us == U_FILL0 || us == U_FILL1 || us == U_SOLID;
-  assign su_v  = su && need_su && !su_sent;
-  assign su_d  = us == U_FILL0 ? tfill_raw[0] : us == U_FILL1 ? tfill_raw[1] : solid_raw;
-  always_comb begin
-    su_to = us == U_FILL0 ? tcfg[0].fmt.cs : us == U_FILL1 ? tcfg[1].fmt.cs : '{lum: 1'b0, pre: 1'b1, srgb: 1'b1};
-    su_to.pre = 1'b1;
+  // ==== caches ===================================================================================
+  for (genvar b = 0; b < 4; b++) begin : g_tc
+    logic [TC_WAYS-1:0][TC_AW-1:0] wm;  // one enable per way -> one per bit
+    always_comb
+      for (int w = 0; w < TC_WAYS; w++) wm[w] = {TC_AW{tct_we[b][w]}};
+
+    vg_sram #(.W(TC_WAYS * TC_AW), .D(1 << TC_SW), .MASK(1'b1)) u_tag (
+      .clk,
+      .we (|tct_we[b]),
+      .wa (tct_wa[b]),
+      .wm,
+      .wd ({TC_WAYS{tct_wd[b]}}),
+      .re (tct_re[b]),
+      .ra (tct_ra[b]),
+      .rd (tct_rd[b])
+    );
+
+    vg_sram #(.W(TC_DW), .D(1 << TC_RAW)) u_line (
+      .clk,
+      .we (tcd_we[b]),
+      .wa (tcd_wa[b]),
+      .wm ('1),
+      .wd (tcd_wd),
+      .re (tcd_re[b]),
+      .ra (tcd_ra[b]),
+      .rd (tcd_rd[b])
+    );
   end
-  assign ready = us == U_IDLE && cs == C_RUN;
-  assign ramp_go = us == U_RAMP && grad && ramp_dirty && !su_sent;
-  assign ramp_done = us == U_WAIT && !ramp_busy && grad;     // the table matches the registers
-  assign cs_v = us == U_SRC && !su_sent && src_const;
-  always_ff @(posedge clk or negedge rst_n)
-    if (!rst_n) begin us <= U_IDLE; su_sent <= 1'b0; end
-    else unique case (us)
-      U_IDLE:  if (start) begin us <= U_RAMP; su_sent <= 1'b0; end
-      U_RAMP:  us <= U_FILL0;
-      U_FILL0: if (!need_su || su_vo) begin us <= U_FILL1; su_sent <= 1'b0; end else su_sent <= 1'b1;
-      U_FILL1: if (!need_su || su_vo) begin us <= U_SOLID; su_sent <= 1'b0; end else su_sent <= 1'b1;
-      U_SOLID: if (!need_su || su_vo) begin us <= U_SRC; su_sent <= 1'b0; end else su_sent <= 1'b1;
-      U_SRC:   if (!src_const || sh_v) begin us <= U_WAIT; su_sent <= 1'b0; end else su_sent <= 1'b1;
-      default: if (!ramp_busy) us <= U_IDLE;
-    endcase
-  always_ff @(posedge clk) begin
-    if (su_vo && us == U_FILL0) tfill[0] <= su_q;
-    if (su_vo && us == U_FILL1) tfill[1] <= su_q;
-    if (su_vo && us == U_SOLID) solid <= su_q;
-    if (us == U_SRC && sh_v) begin src <= sh_s; srca <= sh_a; end
-  end
+  logic [MC_WAYS-1:0][MC_AW-1:0] mct_wm;  // one enable per way -> one per bit
+  always_comb
+    for (int w = 0; w < MC_WAYS; w++) mct_wm[w] = {MC_AW{mct_we[w]}};
 
-  // ==== geometry =====================================================================================================
-  logic e_v, e_r, e_line, e_end, e_last, bad, fe_busy, t_busy, ras_busy, t_err, bb_v;
-  logic signed [VW-1:0] ex0, ey0, ex1, ey1;
-  vg_fe u_fe (.clk, .rst_n, .start(start && !resolving), .clear(clearing), .path_addr(cfg.path_addr), .path_words(cfg.path_words), .w(cfg.w), .h(cfg.h), .mtx, .scale(p_scale), .bias(p_bias),
-    .rq_v(rq_v[R_PATH]), .rq_r(rq_r[R_PATH]), .rq_a(rq_a[R_PATH]), .rs_v(rs_v[R_PATH]), .rs_r(rs_r[R_PATH]), .rs_d(rs_d[R_PATH]),
-    .e_v, .e_r, .e_x0(ex0), .e_y0(ey0), .e_x1(ex1), .e_y1(ey1), .e_line, .e_end, .e_last, .bad, .busy(fe_busy));
-  logic j_v, j_r, j_tile, j_first, rc_v, rc_r, vc_v, vc_r, c_v, c_r, rv_busy;
-  edge_t j_e;
-  logic [XW-1:0] j_y, j_x, xs, xe, ys, ye;
-  logic [2:0] j_g;
-  logic [7:0] shp;
-  chunk_t rc, vc, c;
-  vg_tiler #(.EAW(EAW), .LANES(LANES)) u_til (.clk, .rst_n, .start(start && !resolving), .cfg, .i_v(e_v), .i_r(e_r), .i_x0(ex0), .i_y0(ey0), .i_x1(ex1), .i_y1(ey1), .i_line(e_line), .i_end(e_end), .i_last(e_last),
-    .wq_v(wq_v[W_EDGE]), .wq_r(wq_r[W_EDGE]), .wq_a(wq_a[W_EDGE]), .wq_d(wq_d[W_EDGE]), .wq_s(wq_s[W_EDGE]), .w_idle(w_idle[W_EDGE]),
-    .rq_v(rq_v[R_EDGE]), .rq_r(rq_r[R_EDGE]), .rq_a(rq_a[R_EDGE]), .rs_v(rs_v[R_EDGE]), .rs_r(rs_r[R_EDGE]), .rs_d(rs_d[R_EDGE]),
-    .j_v, .j_r, .j_tile, .j_e, .j_y, .j_g, .j_x, .j_first, .xs, .xe, .ys, .ye, .bb_v, .sh(shp), .ras_busy, .done(t_done), .err(t_err), .n_edges, .busy(t_busy));
-  vg_raster #(.LANES(LANES)) u_ras (.clk, .rst_n, .cfg, .rect, .j_v, .j_r, .j_tile, .j_e, .j_y, .j_g, .j_x, .j_first, .xs, .xe, .o_v(rc_v), .o_r(rc_r), .o_c(rc), .busy(ras_busy));
-  assign err = !resolving && (bad || t_err);
+  vg_sram #(.W(MC_WAYS * MC_AW), .D(1 << MC_SW), .MASK(1'b1)) u_mtag (
+    .clk,
+    .we (|mct_we),
+    .wa (mct_wa),
+    .wm (mct_wm),
+    .wd ({MC_WAYS{mct_wd}}),
+    .re (mct_re),
+    .ra (mct_ra),
+    .rd (mct_rd)
+  );
 
-  // area of the coverage buffer that may be non-zero
-  logic [XW-1:0] cx0, cy0, cx1, cy1;
-  always_ff @(posedge clk or negedge rst_n)
-    if (!rst_n) begin cx0 <= '1; cy0 <= '1; cx1 <= '0; cy1 <= '0; end
-    else if (done && resolving) begin cx0 <= '1; cy0 <= '1; cx1 <= '0; cy1 <= '0; end
-    else if (bb_v && sink) begin
-      if (xs < cx0) cx0 <= xs;
-      if (ys < cy0) cy0 <= ys;
-      if (xe > cx1) cx1 <= xe;
-      if (ye > cy1) cy1 <= ye;
-    end
-  vg_resolve u_res (.clk, .rst_n, .start(start && resolving), .cfg, .cx0, .cy0, .cx1, .cy1,
-    .rq_v(rq_v[R_COV]), .rq_r(rq_r[R_COV]), .rq_a(rq_a[R_COV]), .rs_v(rs_v[R_COV]), .rs_r(rs_r[R_COV]), .rs_d(rs_d[R_COV]),
-    .wq_v(wq_v[W_COV]), .wq_r(wq_r[W_COV]), .wq_a(wq_a[W_COV]), .wq_d(wq_d[W_COV]), .wq_s(wq_s[W_COV]), .w_idle(w_idle[W_COV]), .o_v(vc_v), .o_r(vc_r), .o_c(vc), .busy(rv_busy));
-  assign c_v = resolving ? vc_v : rc_v;
-  assign c = resolving ? vc : rc;
-  assign vc_r = resolving && c_r;
-  assign rc_r = !resolving && c_r;
-  assign front_busy = fe_busy || t_busy || ras_busy || rv_busy;
+  vg_sram #(.W(MC_DW), .D(1 << MC_RAW)) u_mline (
+    .clk,
+    .we (mcd_we),
+    .wa (mcd_wa),
+    .wm ('1),
+    .wd (mcd_wd),
+    .re (mcd_re),
+    .ra (mcd_ra),
+    .rd (mcd_rd)
+  );
 
-  // ==== pixels ===========================================================================================================
-  logic dp_v, dp_r, dx_v, dx_r, mx_v, mx_r, sp_v, sp_r, op_v, op_r, d_b, m_b, s_b, k_b;
-  piece_t dp, sp;
-  pix_t dx, mx, sh_o;
-  op_t op;
-  wire fast = sink || (src_const && !cfg.mask_en);
-  vg_dispatch u_dsp (.clk, .rst_n, .cfg, .sink, .fast, .ready, .src, .srca, .c_v, .c_r, .c, .c_sh(shp), .p_v(dp_v), .p_r(dp_r), .p(dp), .x_v(dx_v), .x_r(dx_r), .x(dx), .busy(d_b));
-  vg_mask u_msk (.clk, .rst_n, .go(start), .cfg, .i_v(dx_v), .i_r(dx_r), .i(dx), .rq_v(rq_v[R_MASK]), .rq_r(rq_r[R_MASK]), .rq_a(rq_a[R_MASK]), .rs_v(rs_v[R_MASK]), .rs_r(rs_r[R_MASK]), .rs_d(rs_d[R_MASK]),
-    .o_v(mx_v), .o_r(mx_r), .o(mx), .busy(m_b));
-  vg_shade #(.CSW(CSW), .CWAYS(CWAYS)) u_shd (.clk, .rst_n, .go(start), .cache_en, .cfg, .gm, .g_rho, .g_fx, .g_fy, .g_d, .rw_we, .rw_n, .rw_k, .rw_d, .ramp_go, .ramp_busy,
-    .tcfg, .tlvl, .tm, .tfill, .solid, .xf_s, .xf_b, .su, .su_v, .su_d, .su_from('{lum: 1'b0, pre: 1'b0, srgb: 1'b1}), .su_to, .su_q, .su_vo, .cs_v,
-    .i_v(mx_v), .i_r(mx_r), .i(mx), .rq_v(rq_v[R_TEX]), .rq_r(rq_r[R_TEX]), .rq_a(rq_a[R_TEX]), .rs_v(rs_v[R_TEX]), .rs_r(rs_r[R_TEX]), .rs_d(rs_d[R_TEX]),
-    .o_v(sh_v), .o_r(sh_r), .o(sh_o), .o_s(sh_s), .o_a(sh_a), .busy(s_b), .n_hit, .n_miss);
-  assign sh_r = us == U_SRC || (!fast && sp_r);
-  assign sh_pr = sh_v && us != U_SRC;
-  always_comb begin
-    if (fast) sp = dp;
-    else begin
-      sp.sh = sh_o.sh; sp.y = sh_o.y; sp.cov = sh_o.cov; sp.s = sh_s; sp.a = sh_a;
-      sp.it = cfg.ns == 1 ? (XW+5)'(sh_o.x) : cfg.ns == 4 ? {3'd0, sh_o.x, 2'd0} : {sh_o.x, 5'd0};
-      sp.m = cfg.ns == 1 ? 64'd1 : cfg.ns == 4 ? 64'(sh_o.smp[3:0]) : 64'(sh_o.smp);
+  // ==== edges and winding numbers ================================================================
+  // edge store: edges and links
+  vg_sram #(.W(EDGE_W), .D(1 << EAW)) u_edge (
+    .clk,
+    .we (edg_we),
+    .wa (edg_wa),
+    .wm ('1),
+    .wd (edg_wd),
+    .re (edg_re),
+    .ra (edg_ra),
+    .rd (edg_rd)
+  );
+
+  vg_sram #(.W(LKW), .D(1 << EAW)) u_link (
+    .clk,
+    .we (lnk_we),
+    .wa (lnk_wa),
+    .wm ('1),
+    .wd (lnk_wd),
+    .re (lnk_re),
+    .ra (lnk_ra),
+    .rd (lnk_rd)
+  );
+
+  // winding deltas: one SRAM per buffer and sample
+  for (genvar b = 0; b < 2; b++) begin : g_wb
+    for (genvar s = 0; s < NSMP; s++) begin : g_ws
+      vg_sram #(.W(16), .D(512)) u_wnd (
+        .clk,
+        .we (wnd_we[b][s]),
+        .wa (wnd_wa[b][s]),
+        .wm ('1),
+        .wd (wnd_wd[b][s]),
+        .re (wnd_re[b][s]),
+        .ra (wnd_ra[b][s]),
+        .rd (wnd_rd[b][s])
+      );
     end
   end
-  assign sp_v = fast ? dp_v : sh_pr;
-  assign dp_r = fast && sp_r;
-  vg_split u_spl (.clk, .rst_n, .cfg, .sink, .p_v(sp_v), .p_r(sp_r), .p(sp), .o_v(op_v), .o_r(op_r), .o(op), .busy(k_b));
-  assign pix_busy = c_v || d_b || m_b || s_b || k_b;
-  vg_rop u_rop (.clk, .rst_n, .cfg, .sink, .i_v(op_v), .i_r(op_r), .i(op), .flush(cs == C_FLUSH), .idle(rop_idle),
-    .rq_v(rq_v[R_DST]), .rq_r(rq_r[R_DST]), .rq_a(rq_a[R_DST]), .rs_v(rs_v[R_DST]), .rs_r(rs_r[R_DST]), .rs_d(rs_d[R_DST]),
-    .wq_v(wq_v[W_DST]), .wq_r(wq_r[W_DST]), .wq_a(wq_a[W_DST]), .wq_d(wq_d[W_DST]), .wq_s(wq_s[W_DST]), .w_done(w_done[W_DST]));
-  wire unused = &{1'b0, s_wstrb, w_done[1:0], w_idle[2]};
+
+  // ==== gradients, destination lines, registers ==================================================
+  // gradient stops as written by the bus
+  vg_sram #(.W(33), .D(8 * MAX_STOPS)) u_stop (
+    .clk,
+    .we (stp_we),
+    .wa (stp_wa),
+    .wm ('1),
+    .wd (stp_wd),
+    .re (stp_re),
+    .ra (stp_ra),
+    .rd (stp_rd)
+  );
+
+  // two copies of the gradient intervals; two banks of destination lines
+  for (genvar k = 0; k < 2; k++) begin : g_2
+    vg_sram #(.W(RAMP_W), .D(MAX_STOPS)) u_ramp (
+      .clk,
+      .we (rmp_we),
+      .wa (rmp_wa),
+      .wm ('1),
+      .wd (rmp_wd),
+      .re (rmp_re),
+      .ra (rmp_ra[k]),
+      .rd (rmp_rd[k])
+    );
+
+    vg_sram #(.W(LW), .D(16), .MASK(1'b1)) u_dst (
+      .clk,
+      .we (dst_we[k]),
+      .wa (dst_wa[k]),
+      .wm (dst_wm[k]),
+      .wd (dst_wd[k]),
+      .re (dst_re),
+      .ra (dst_ra),
+      .rd (dst_rd[k])
+    );
+  end
+
+  // registers for reading back
+  vg_sram #(.W(32), .D(2048)) u_copy (
+    .clk,
+    .we (reg_we),
+    .wa (reg_wa),
+    .wm ('1),
+    .wd (reg_wd),
+    .re (reg_re),
+    .ra (reg_ra),
+    .rd (reg_rd)
+  );
 endmodule

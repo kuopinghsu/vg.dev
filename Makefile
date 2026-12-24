@@ -9,10 +9,12 @@
 #   make rtl-test TEST=A10101  – run CTS tests on the RTL and the cmodel, answers must be identical
 #   make rtl-cts         – the same with the whole CTS
 #   make rtl-check       – lint the RTL, run its unit tests, examples and random tests
+#   make rtl-configs     – random tests on other sizes of caches, FIFOs and edge store
+#   make datasheet       – build docs/datasheet.pdf with Docker
 #   make clean           – remove all build artefacts
 #   make help            – show all targets
 
-.PHONY: cmodel-gen cmodel-compare cmodel-report cmodel-all cts rtl-test rtl-cts rtl-check clean help
+.PHONY: cmodel-gen cmodel-compare cmodel-report cmodel-all cts rtl-test rtl-cts rtl-check rtl-configs datasheet clean help
 
 cmodel-gen:
 	$(MAKE) -C sw/cmodel gen
@@ -41,6 +43,16 @@ rtl-check:
 	$(MAKE) -s $(RTLJ) -C testbench/cosim fuzz
 	$(MAKE) -s $(RTLJ) -C testbench/cosim scenes
 
+rtl-configs:
+	@$(MAKE) -s -C testbench/cosim configs
+
+# The image contains asciidoctor-pdf (docs/Dockerfile); docs/ is mounted into the container
+DOCKER ?= docker
+datasheet: docs/datasheet.pdf
+docs/datasheet.pdf: docs/datasheet.adoc docs/datasheet-theme.yml docs/Dockerfile $(wildcard docs/images/*.svg)
+	$(DOCKER) build -q -t vg-docs docs
+	$(DOCKER) run --rm --network none --user $$(id -u):$$(id -g) -v "$(CURDIR)/docs:/docs" vg-docs $(<F)
+
 clean:
 	$(MAKE) -C sw/cmodel clean
 	$(MAKE) -C testbench/cosim clean
@@ -59,5 +71,7 @@ help:
 	@echo "                       CFG: configs or all (default 1)"
 	@echo "  make rtl-cts         The same with all tests on all configs (CFG=\"1 6\": only these)"
 	@echo "  make rtl-check       Lint the RTL, run its unit tests, the examples and random tests"
+	@echo "  make rtl-configs     Random tests on the RTL with other cache, FIFO and edge store sizes"
+	@echo "  make datasheet       Build docs/datasheet.pdf from docs/datasheet.adoc (needs Docker)"
 	@echo "  make clean           Remove all build artefacts"
 	@echo "  make help            Show this help"

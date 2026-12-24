@@ -1,135 +1,163 @@
-// vg_pkg.sv - types, sizes and functions shared by the OpenVG accelerator core.
+//==================================================================================================
+// File    : vg_pkg.sv
+// Project : OpenVG 1.1 accelerator
+// Module  : vg_pkg (package)
+// Purpose : Types, sizes and functions shared by all modules of the core
+// C model : sw/cmodel/vg_core.h, vg_core.c
 //
-// The RTL computes the same integers as sw/cmodel/vg_core.c.  Function names here
-// match the C functions they implement; number formats come from vg_rom_pkg.
+// The RTL computes the same integers as sw/cmodel/vg_core.c.  Function names here match the C
+// functions they implement; number formats come from vg_rom_pkg.
+//
+// Number formats are written Um.n (unsigned) and Sm.n (signed) with n fraction bits, or U.n / S.n
+// when only the fraction matters.  VF, CF, .. are the fraction bits of vertices, colours, ..
+//
+// Names used in all modules:
+//   clk, rst_n      rising clock edge; reset, active low, asynchronous assertion
+//   *_v, *_r        valid and ready: a transfer happens in a clock in which both are 1
+//   vi/ri, vo/ro    valid/ready of a module's input and output stream; ti, to: tag passed along
+//   ce              clock enable of a pipeline that stops as a whole when its output is not taken
+//   rq_*, rs_*      read request (line address) and response (line) of a memory client
+//   wq_*            write request: line address, line, byte enables
+//==================================================================================================
+
 package vg_pkg;
   import vg_rom_pkg::*;
   export vg_rom_pkg::*;
 
-  // ---- structure sizes ----------------------------------------------------
-  localparam int TILE_W   = 64;            // pixels per tile row
-  localparam int TILE_H   = 8;             // rows per tile
-  localparam int NSMP     = 32;            // samples per pixel, maximum
-  localparam int MAX_DIM  = 16384;         // surface width / height
-  localparam int XW       = 15;            // pixel coordinate 0..MAX_DIM
+  // ---- structure sizes --------------------------------------------------------------------------
+  localparam int TILE_W    = 64;           // pixels per tile row
+  localparam int TILE_H    = 8;            // rows per tile
+  localparam int NSMP      = 32;           // samples per pixel, maximum
+  localparam int MAX_DIM   = 16384;        // surface width / height
+  localparam int XW        = 15;           // pixel coordinate 0..MAX_DIM
   localparam int MAX_EDGES = 262144;       // edges per shape
-  localparam int VW       = VI + VF + 1;   // vertex coordinate, signed
-  localparam int LINE_B   = 64;            // bytes per memory line (all clients)
-  localparam int LW       = 512;           // bits per memory line
-  localparam int LAW      = 26;            // line address: 32-bit bus address / 64
-  localparam int MAX_MIP  = 15;
-  localparam int MAX_STOPS = 258;
+  localparam int VW        = VI + VF + 1;  // vertex coordinate, signed
+  localparam int LINE_B    = 64;  // bytes per memory line (all clients but the caches, see vg_core)
+  localparam int LW        = 512;          // bits per memory line
+  localparam int LAW       = 26;           // line address: 32-bit bus address / 64
+  localparam int MAX_MIP   = 15;           // mip levels per texture
+  localparam int MAX_STOPS = 258;          // stops of a colour ramp
+  // stop interval, see vg_ramp
+  localparam int RAMP_W =
+      2 * (GF + 1) + (2 * GF + 1) + 8 * (CF + 1) + 4 * (CF + 2) + 8 * (GF + CF + 1);
 
-  // ---- colour ---------------------------------------------------------------
-  typedef logic [CF:0] chan_t;             // U1.CF, 1.0 = 1 << CF
-  localparam chan_t ONE = chan_t'(1) << CF;
+  // ---- colour -----------------------------------------------------------------------------------
+  // One colour channel, a colour, and the encoding of a colour.
+  typedef logic [CF:0] chan_t;  // U1.CF, 1.0 = 1 << CF
+  localparam chan_t ONE        = chan_t'(1) << CF;
   localparam logic [WF:0] WONE = (WF+1)'(1) << WF;
-  typedef struct packed { chan_t r, g, b, a; } col_t;
-  typedef struct packed { logic lum, pre, srgb; } cs_t;     // VG_PIX_* bits 26:24
+  typedef struct packed { chan_t r, g, b, a; } col_t;  // r in the upper bits
+  // lum: luminance only; pre: premultiplied by alpha; srgb: gamma-encoded, not linear
+  typedef struct packed { logic lum, pre, srgb; } cs_t;  // VG_PIX_* bits 26:24
 
-  typedef struct packed {                  // decoded pixel format
-    cs_t        cs;
-    logic [2:0] l2bpp;
-    logic [3:0] lb, ab, bb, gb, rb;
-    logic [4:0] as, bs, gs, rs;
+  typedef struct packed {  // decoded pixel format
+    cs_t        cs;                  // colour encoding
+    logic [2:0] l2bpp;               // log2 of the bits per pixel
+    logic [3:0] lb, ab, bb, gb, rb;  // bits per channel, 0: channel not present
+    logic [4:0] as, bs, gs, rs;      // position of the channel's lowest bit
   } fmt_t;
 
-  // ---- edges ----------------------------------------------------------------
-  typedef struct packed {                  // y0 < y1; up: +1 winding
-    logic up;
+  // ---- edges ------------------------------------------------------------------------------------
+  typedef struct packed {  // y0 < y1; up: +1 winding
+    logic                 up;  // direction of the edge in the path
     logic signed [VW-1:0] x0, y0, x1, y1;
   } edge_t;
+
   localparam int EDGE_W = 4 * VW + 1;
 
-  // ---- raster output: pixels of one tile row with the same coverage ----------
+  // ---- raster output: pixels of one tile row with the same coverage -----------------------------
   typedef struct packed {
-    logic [XW-1:0]     x;                  // tile origin
+    logic [XW-1:0]     x;  // tile origin
     logic [XW-1:0]     y;
-    logic [TILE_W-1:0] px;                 // pixels to draw
-    logic [NSMP-1:0]   smp;                // covered samples
-    logic [WF:0]       cov;                // U1.WF
+    logic [TILE_W-1:0] px;   // pixels to draw
+    logic [NSMP-1:0]   smp;  // covered samples
+    logic [WF:0]       cov;  // U1.WF
   } chunk_t;
 
-  // ---- pixel path --------------------------------------------------------------
-  typedef struct packed {                  // one pixel on its way through mask and shading
-    logic [7:0]      sh;                   // shape number
+  // ---- pixel path -------------------------------------------------------------------------------
+  typedef struct packed {  // one pixel on its way through mask and shading
+    logic [7:0]      sh;  // shape number
     logic [XW-1:0]   x, y;
     logic [WF:0]     cov;
     logic [NSMP-1:0] smp;
   } pix_t;
-  typedef struct packed {                  // up to 64 neighbouring items of a row with one colour
-    logic [7:0]      sh;
-    logic [XW-1:0]   y;
-    logic [XW+4:0]   it;                   // first item: pixel x samples (coverage word in sink mode)
-    logic [63:0]     m;                    // items to write
-    logic [WF:0]     cov;
-    col_t            s;                    // premultiplied source; sink mode: the sample mask
-    chan_t [2:0]     a;                    // source alpha per channel: b g r in 0 1 2
+
+  typedef struct packed {  // up to 64 neighbouring items of a row with one colour
+    logic [7:0]    sh;
+    logic [XW-1:0] y;
+    logic [XW+4:0] it;  // first item: pixel x samples (coverage word in sink mode)
+    logic [63:0]   m;   // items to write
+    logic [WF:0]   cov;
+    col_t          s;  // premultiplied source; sink mode: the sample mask
+    chan_t [2:0]   a;  // source alpha per channel: b g r in 0 1 2
   } piece_t;
-  typedef struct packed {                  // the part of a piece inside one memory line
-    logic [LAW-1:0]  la;
-    logic [2:0]      grp;                  // group of 64 items, for less than 8 bits per item
-    logic            nf;                   // result does not depend on the destination
-    logic [7:0]      sh;
-    logic [63:0]     m;
-    logic [WF:0]     cov;
-    col_t            s;
-    chan_t [2:0]     a;
+
+  typedef struct packed {  // the part of a piece inside one memory line
+    logic [LAW-1:0] la;
+    logic [2:0]     grp;  // group of 64 items, for less than 8 bits per item
+    logic           nf;   // result does not depend on the destination
+    logic [7:0]     sh;
+    logic [63:0]    m;
+    logic [WF:0]    cov;
+    col_t           s;
+    chan_t [2:0]    a;
   } op_t;
 
-  // ---- blend modes (vg_reg.h) -------------------------------------------------
-  typedef enum logic [3:0] {
-    BL_SRC, BL_SRC_OVER, BL_DST_OVER, BL_SRC_IN, BL_DST_IN,
-    BL_MULTIPLY, BL_SCREEN, BL_DARKEN, BL_LIGHTEN, BL_ADDITIVE, BL_OTHER = 4'd15
-  } blend_e;
+  // ---- blend modes (vg_reg.h) -------------------------------------------------------------------
+  // Same codes as in BLEND_MODE; BL_OTHER stands for all illegal codes.
+  typedef enum logic [3:0] {BL_SRC, BL_SRC_OVER, BL_DST_OVER, BL_SRC_IN, BL_DST_IN, BL_MULTIPLY,
+      BL_SCREEN, BL_DARKEN, BL_LIGHTEN, BL_ADDITIVE, BL_OTHER = 4'd15} blend_e;
+  // Paint of a draw (GRAD_TYPE) and the way an image is combined with it (IMAGE_MODE).
   typedef enum logic [1:0] { PT_SOLID, PT_LINEAR, PT_RADIAL, PT_PATTERN } paint_e;
   typedef enum logic [1:0] { IM_NORMAL, IM_MULTIPLY, IM_STENCIL } imode_e;
 
-  // ---- per-draw state, decoded from the registers -------------------------------
+  // ---- per-draw state, decoded from the registers -----------------------------------------------
   typedef struct packed {
-    logic [XW-1:0] w, h;
-    logic [31:0]   surf_addr, surf_stride;
-    fmt_t          sfmt;
-    logic [5:0]    ns;                     // colour samples per pixel: 1, 4, 32
-    logic          sink, even_odd;
-    blend_e        blend;
-    logic          sc_en;                  // scissor enabled
-    logic [5:0]    sc_n;
-    logic [1:0]    pat;                    // sample pattern: 0 centre 1 faster/ms4 2 ms32 3 better
-    logic [5:0]    smp_n;                  // coverage samples per pixel
-    logic [VF:0]   smp_r;                  // vertical reach of the samples
-    logic          mask_en;
-    logic [1:0]    mask_l2;
-    logic [31:0]   mask_addr, mask_stride;
-    logic [31:0]   path_addr, cov_addr, ebuf_addr;
-    logic [29:0]   path_words;
-    logic          xform_en, image_en;
-    imode_e        image_mode;
-    paint_e        paint;
-    logic [1:0]    spread;
-    logic          ramp_pre;
-    logic [8:0]    ramp_n;
+    logic [XW-1:0] w, h;                            // surface size in pixels
+    logic [31:0]   surf_addr, surf_stride;          // first pixel; bytes from row to row
+    fmt_t          sfmt;                            // pixel format of the surface
+    logic [5:0]    ns;                              // colour samples per pixel: 1, 4, 32
+    logic          sink, even_odd;                  // 1: into the coverage buffer; fill rule
+    blend_e        blend;                           // blend mode
+    logic          sc_en;                           // scissor enabled
+    logic [5:0]    sc_n;                            // number of scissor rectangles
+    logic [1:0]    pat;                     // sample pattern: 0 centre 1 faster/ms4 2 ms32 3 better
+    logic [5:0]    smp_n;                           // coverage samples per pixel
+    logic [VF:0]   smp_r;                           // vertical reach of the samples
+    logic          mask_en;                         // mask layer in use
+    logic [1:0]    mask_l2;                         // log2 of the bits per mask sample
+    logic [31:0]   mask_addr, mask_stride;          // mask layer
+    logic [31:0]   path_addr, cov_addr, ebuf_addr;  // path, coverage buffer, edge buffer
+    logic [29:0]   path_words;                      // length of the path in 32-bit words
+    logic          xform_en, image_en;              // colour transform; an image is drawn
+    imode_e        image_mode;                      // image alone, times paint, or stencil
+    paint_e        paint;                           // solid, linear, radial, pattern
+    logic [1:0]    spread;                          // ramp outside 0..1: 0 pad 1 repeat 2 reflect
+    logic          ramp_pre;                        // ramp interpolates premultiplied colours
+    logic [8:0]    ramp_n;                          // stops in use
   } draw_t;
 
-  typedef struct packed {                  // texture unit, integer registers
-    fmt_t          fmt;
-    logic [31:0]   orgx;
-    logic [1:0]    tiling, quality;
-    logic [3:0]    levels;
-    logic          proj;
+  typedef struct packed {  // texture unit, integer registers
+    fmt_t        fmt;              // texel format
+    logic [31:0] orgx;             // first texel of the image in its storage row
+    logic [1:0]  tiling, quality;  // 0 fill 1 pad 2 repeat 3 reflect; 0 nearest 1 bilinear 2 EWA
+    logic [3:0]  levels;           // mip levels present
+    logic        proj;             // the matrix is not affine
   } tex_t;
+
+  // One mip level: address, bytes per row, size in texels.
   typedef struct packed { logic [31:0] addr, stride; logic [XW-1:0] w, h; } level_t;
 
-  typedef struct packed {                  // elliptical filter, see ewa_setup()
-    logic               ok;
-    logic [3:0]         lv;                // mip level
-    logic [24:0]        us, vs;            // half size, U.EF texels
-    logic signed [32:0] a;                 // S.30
-    logic signed [33:0] b;
-    logic signed [32:0] c;
+  typedef struct packed {  // elliptical filter, see ewa_setup()
+    logic               ok;      // shape is not degenerate
+    logic [3:0]         lv;      // mip level
+    logic [24:0]        us, vs;  // half size, U.EF texels
+    logic signed [32:0] a;       // S.30
+    logic signed [33:0] b;       // S.30
+    logic signed [32:0] c;       // S.30
   } ewa_t;
 
-  // ---- number conversion ------------------------------------------------------
+  // ---- number conversion ------------------------------------------------------------------------
   // Saturate to a signed field of n bits, symmetric.
   function automatic logic signed [63:0] satw(input logic signed [127:0] v, input int n);
     logic signed [127:0] lim;
@@ -141,17 +169,18 @@ package vg_pkg;
   function automatic logic signed [63:0] f2x(input logic [31:0] u, input int frac);
     logic [63:0] m;
     int sh;
-    m  = {40'd0, 1'b1, u[22:0]};
+    m = {40'd0, 1'b1, u[22:0]};
     sh = int'(u[30:23]) - 150 + frac;
-    if (u[30:23] == 0)                       m = '0;
-    else if (u[30:23] == 8'hFF || sh > 38)   m = (64'd1 << 62) - 64'd1;
-    else if (sh >= 0)                        m = m << sh;
-    else if (sh < -25)                       m = '0;
-    else                                     m = (m + (64'd1 << (-sh - 1))) >> (-sh);
+    if (u[30:23] == 0) m = '0;
+    else if (u[30:23] == 8'hFF || sh > 38) m = (64'd1 << 62) - 64'd1;
+    else if (sh >= 0) m = m << sh;
+    else if (sh < -25) m = '0;
+    else m = (m + (64'd1 << (-sh - 1))) >> (-sh);
     return u[31] ? -$signed(m) : $signed(m);
   endfunction
 
-  // ---- colour arithmetic -------------------------------------------------------
+  // ---- colour arithmetic ------------------------------------------------------------------------
+  // Clamp to 0..1.0.
   function automatic chan_t clamp1(input logic signed [63:0] v);
     return v < 0 ? '0 : v > 64'(ONE) ? ONE : chan_t'(v);
   endfunction
@@ -171,6 +200,7 @@ package vg_pkg;
     endcase
     return {1'b0, p[20:1]} + chan_t'(p[0]);
   endfunction
+
   // Channel of a packed colour register.  Software sees v / 255 as a float; that rounds
   // twice (to 24, then to CF bits), which ends one step higher for 87, 97, .. F7.
   function automatic chan_t pack2c(input logic [7:0] v);
@@ -187,10 +217,15 @@ package vg_pkg;
     return q > m ? m[7:0] : q[7:0];
   endfunction
 
+  // Pixel or texel -> colour, still in the encoding of the format.  Channels that the
+  // format doesn't have read as 1.0.
   function automatic col_t unpack(input logic [31:0] v, input fmt_t f);
     col_t c;
     if (f.lb != 0) begin
-      c.r = code2c(v, f.lb); c.g = c.r; c.b = c.r; c.a = ONE;
+      c.r = code2c(v, f.lb);
+      c.g = c.r;
+      c.b = c.r;
+      c.a = ONE;
     end else begin
       c.r = f.rb != 0 ? code2c(v >> f.rs, f.rb) : ONE;
       c.g = f.gb != 0 ? code2c(v >> f.gs, f.gb) : ONE;
@@ -205,28 +240,41 @@ package vg_pkg;
     return c;
   endfunction
 
+  // Colour -> pixel; the inverse of unpack().
   function automatic logic [31:0] pack(input col_t c, input fmt_t f);
     if (f.lb != 0) return 32'(c2code(c.r, f.lb));
-    return (f.rb != 0 ? 32'(c2code(c.r, f.rb)) << f.rs : '0) | (f.gb != 0 ? 32'(c2code(c.g, f.gb)) << f.gs : '0) |
-           (f.bb != 0 ? 32'(c2code(c.b, f.bb)) << f.bs : '0) | (f.ab != 0 ? 32'(c2code(c.a, f.ab)) << f.as : '0);
+    return (f.rb != 0 ? 32'(c2code(c.r, f.rb)) << f.rs : '0) |
+        (f.gb != 0 ? 32'(c2code(c.g, f.gb)) << f.gs : '0) |
+        (f.bb != 0 ? 32'(c2code(c.b, f.bb)) << f.bs : '0) |
+        (f.ab != 0 ? 32'(c2code(c.a, f.ab)) << f.as : '0);
   endfunction
 
+  // Pixel format registers (*_PIXBITS, *_PIXSHIFT) -> fields.
   function automatic fmt_t fmt_decode(input logic [31:0] b, input logic [31:0] s);
     fmt_t f;
-    f.rb = b[3:0]; f.gb = b[7:4]; f.bb = b[11:8]; f.ab = b[15:12]; f.lb = b[19:16]; f.l2bpp = b[22:20];
+    f.rb = b[3:0];
+    f.gb = b[7:4];
+    f.bb = b[11:8];
+    f.ab = b[15:12];
+    f.lb = b[19:16];
+    f.l2bpp = b[22:20];
     f.cs = b[26:24];
-    f.rs = s[4:0]; f.gs = s[12:8]; f.bs = s[20:16]; f.as = s[28:24];
+    f.rs = s[4:0];
+    f.gs = s[12:8];
+    f.bs = s[20:16];
+    f.as = s[28:24];
     return f;
   endfunction
 
-  // ---- pipeline latencies ---------------------------------------------------------
-  localparam int DIV_BPS   = 2;                             // quotient bits per stage
-  localparam int UNP_LAT   = CF / DIV_BPS + 1;
-  localparam int PRE_LAT   = 2;
-  localparam int INV_LAT   = 3;
-  localparam int FWD_LAT   = 4;
-  localparam int LUM_LAT   = 2;
-  localparam int XFORM_LAT = UNP_LAT + 2 + PRE_LAT;
+  // ---- pipeline latencies -----------------------------------------------------------------------
+  localparam int DIV_BPS   = 2;                      // quotient bits per stage
+  localparam int UNP_LAT   = CF / DIV_BPS + 1;       // vg_unpremul
+  localparam int PRE_LAT   = 2;                      // vg_premul
+  localparam int INV_LAT   = 3;                      // vg_gamma_inv
+  localparam int FWD_LAT   = 4;                      // vg_gamma_fwd
+  localparam int LUM_LAT   = 2;                      // vg_luma
+  localparam int XFORM_LAT = UNP_LAT + 2 + PRE_LAT;  // vg_color_xform
+  // vg_convert with the given stages
   function automatic int conv_lat(input bit inv, input bit lum, input bit fwd);
     return UNP_LAT + (inv ? INV_LAT : 0) + (lum ? LUM_LAT : 0) + (fwd ? FWD_LAT : 0) + PRE_LAT;
   endfunction

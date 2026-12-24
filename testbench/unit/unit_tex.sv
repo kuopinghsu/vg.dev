@@ -1,9 +1,9 @@
-// Texture unit with a small configuration bus.
-module unit_tex import vg_pkg::*; (
+// Texture unit with its cache SRAMs and a small configuration bus.
+module unit_tex import vg_pkg::*; #(parameter int CSW = 4, CWAYS = 4, CLINE = 64) (
   input logic clk, rst_n, go, input logic [1:0] en, input logic cache_en,
   input logic we, input logic un_w, input logic [3:0] kind, idx, input logic [63:0] wd,
   input logic vi, output logic ri, input logic un, input logic [14:0] x, y,
-  output logic rq_v, input logic rq_r, output logic [25:0] rq_a, input logic rs_v, output logic rs_r, input logic [511:0] rs_d,
+  output logic rq_v, input logic rq_r, output logic [31:0] rq_b, output logic [7:0] line, input logic rs_v, output logic rs_r, input logic [1023:0] rs_w,
   output logic vo, input logic ro, output logic uno, output logic [20:0] r, g, b, a, output logic busy, output logic [3:0] n_hit, n_miss);
   tex_t [1:0] cfg; level_t [1:0][MAX_MIP-1:0] lvl; logic signed [1:0][8:0][MF+28:0] m; col_t [1:0] fillc;
   col_t q;
@@ -18,7 +18,20 @@ module unit_tex import vg_pkg::*; (
       5: if (idx[0]) {fillc[un_w].b, fillc[un_w].a} <= wd[41:0]; else {fillc[un_w].r, fillc[un_w].g} <= wd[41:0];
       default: ;
     endcase
-  vg_tex u_t (.*);
+  localparam int CAW = 32 - $clog2(CLINE), CRAW = CSW + $clog2(CWAYS), CDW = CLINE * 8;
+  logic [CAW-1:0] rq_a;
+  wire [CDW-1:0] rs_d = CDW'(rs_w);
+  assign rq_b = 32'(rq_a) * CLINE;                           // byte address
+  assign line = 8'(CLINE);
+  logic [3:0][CWAYS-1:0] ct_we; logic [3:0][CSW-1:0] ct_wa, ct_ra; logic [3:0][CAW-1:0] ct_wd; logic [3:0] ct_re, cd_we, cd_re; logic [3:0][CWAYS-1:0][CAW-1:0] ct_rd;
+  logic [3:0][CRAW-1:0] cd_wa, cd_ra; logic [CDW-1:0] cd_wd; logic [3:0][CDW-1:0] cd_rd;
+  for (genvar i = 0; i < 4; i++) begin : g_c
+    logic [CWAYS-1:0][CAW-1:0] wm;
+    always_comb for (int w = 0; w < CWAYS; w++) wm[w] = {CAW{ct_we[i][w]}};
+    vg_sram #(.W(CWAYS * CAW), .D(1 << CSW), .MASK(1'b1)) u_ct (.clk, .we(|ct_we[i]), .wa(ct_wa[i]), .wm, .wd({CWAYS{ct_wd[i]}}), .re(ct_re[i]), .ra(ct_ra[i]), .rd(ct_rd[i]));
+    vg_sram #(.W(CDW), .D(1 << CRAW)) u_cd (.clk, .we(cd_we[i]), .wa(cd_wa[i]), .wm('1), .wd(cd_wd), .re(cd_re[i]), .ra(cd_ra[i]), .rd(cd_rd[i]));
+  end
+  vg_tex #(.CSW(CSW), .CWAYS(CWAYS), .CLINE(CLINE)) u_t (.*);
 `ifdef DBG
   int hc = 0;
   always @(posedge clk) begin

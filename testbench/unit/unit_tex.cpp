@@ -63,10 +63,10 @@ int main(int argc, char **argv)
             int px = (int)(sent / (en == 3 ? 2 : 1)), un = en == 3 ? (int)(sent & 1) ^ 1 : en >> 1, x = x0 + px % wd, y = y0 + px / wd;
             t.clk = 0; t.vi = sent < total && (!slow || rnd() % 4 != 0); t.un = un; t.x = x; t.y = y; t.ro = !slow || rnd() % 3 != 0; t.rq_r = !slow || rnd() % 3 != 0;
             t.rs_v = !rq.empty() && rq.front().first <= cyc && (!slow || rnd() % 4 != 0);
-            if (t.rs_v) memcpy(&t.rs_d, mem + (size_t)rq.front().second * 64, 64);
+            if (t.rs_v) memcpy(&t.rs_w, mem + rq.front().second, t.line);
             t.eval(); hh += t.n_hit; mm += t.n_miss;
-            bool rs = t.rs_v && t.rs_r, ra = t.rq_v && t.rq_r; uint32_t ad = t.rq_a;
-            if (ra && (size_t)ad * 64 >= sizeof mem) { printf("draw %ld: read outside memory, line %x\n", i, ad); return 1; }
+            bool rs = t.rs_v && t.rs_r, ra = t.rq_v && t.rq_r; uint32_t ad = t.rq_b;
+            if (ra && (size_t)ad >= sizeof mem) { printf("draw %ld: read outside memory, address %x\n", i, ad); return 1; }
             if (t.vo && t.ro) {
                 exp_t e = eq.front(); eq.pop_front(); done++; guard = 0; uint32_t c[4] = { t.r, t.g, t.b, t.a };
                 if (e.un != t.uno || memcmp(c, e.c, 16)) if (bad++ < 8) {

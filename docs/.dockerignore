@@ -1,0 +1,3 @@
+# nothing from docs/ goes into the image; the folder is mounted when it runs
+*
+!Dockerfile

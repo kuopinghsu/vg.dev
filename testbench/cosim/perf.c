@@ -13,6 +13,7 @@
 #include <string.h>
 
 enum { W = 256, H = 192, TW = 256, TH = 256 };
+uint64_t vg_sim_tex_bytes(void);                  /* read by the texture unit so far, vg_sim.cpp */
 static vg_core_t c;
 static uint32_t surf[W * H * 4], tex[TW * TH * 2], path_buf[16];
 static uint8_t mask[W * H];
@@ -94,10 +95,12 @@ int main(int argc, char **argv)
         path_buf[k++] = VG_PATH_CMD_CLOSE_PATH;
         c.path = (const uint8_t *)path_buf; c.path_size = (uint32_t)k * 4;
         wr(VG_REG_PERF_CYCLES, 0); wr(VG_REG_PERF_CACHE_HIT, 0); wr(VG_REG_PERF_CACHE_MISS, 0);
+        uint64_t tb = vg_sim_tex_bytes();
         vgc_draw(&c);
         uint32_t cyc = c.rf[VG_REG_PERF_CYCLES / 4], hit = c.rf[VG_REG_PERF_CACHE_HIT / 4], miss = c.rf[VG_REG_PERF_CACHE_MISS / 4];
         printf("%-34s %9u clocks  %6.2f clocks/pixel", j->name, cyc, (double)cyc / (W * H));
-        if (hit + miss) printf("  hits %6.2f %%  %6.1f texture bytes/pixel", 100.0 * hit / (hit + miss), 64.0 * miss / (W * H));
+        tb = vg_sim_tex_bytes() - tb;
+        if (hit + miss) printf("  hits %6.2f %%  %6.1f texture bytes/pixel", 100.0 * hit / (hit + miss), (double)tb / (W * H));
         printf("\n");
         fflush(stdout);
     }

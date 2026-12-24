@@ -1,5 +1,5 @@
 // Colour ramp: random stops, positions and filter widths against ramp_color() of vg_core.c.
-#include "Vvg_ramp.h"
+#include "Vunit_ramp.h"
 #include "core_shim.h"
 #include <cstdio>
 #include <cstdlib>
@@ -13,7 +13,7 @@ static float u01() { return (float)(rnd() & 0xFFFFFF) / 16777215.0f; }
 struct exp_t { uint32_t c[4]; int64_t g, rho; };
 int main(int argc, char **argv)
 {
-    VerilatedContext ctx; Vvg_ramp t(&ctx);
+    VerilatedContext ctx; Vunit_ramp t(&ctx);
     long n = argc > 1 ? atol(argv[1]) : 1500000, bad = 0, seen = 0, stalls = 0, setc = 0;
     auto tick = [&] { t.clk = 0; t.eval(); t.clk = 1; t.eval(); };
     t.rst_n = 0; t.vi = 0; t.ro = 1; t.set_go = 0; t.rw_we = 0; tick(); tick(); t.rst_n = 1;

@@ -81,6 +81,8 @@ static uint32_t path(int w, int h, int close_up)
             }
             path_buf[n++] = VG_PATH_CMD_CLOSE_PATH;
         }
+        if (pick(40) == 0)                                          /* illegal: the path ends here */
+            path_buf[n++] = pick(2) ? VG_PATH_CMD_LINE_TO | 0x20u << pick(3) : 0x12u + 2 * (uint32_t)pick(4);
         if (k < shapes - 1) path_buf[n++] = VG_PATH_CMD_FLUSH;
     }
     return n * 4;

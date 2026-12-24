@@ -1,0 +1,51 @@
+# asciidoctor-pdf theme of the datasheet
+extends: default
+page:
+  margin: [18mm, 16mm, 18mm, 16mm]
+base:
+  font-size: 9.5
+  line-height-length: 13.5
+heading:
+  font-color: #33506f
+  h1-font-size: 20
+  h2-font-size: 16
+  h3-font-size: 12.5
+  min-height-after: 80
+toc:
+  line-height: 1.1
+title-page:
+  align: left
+  logo-image: ~
+  title:
+    top: 35%
+    font-size: 26
+    font-color: #33506f
+table:
+  font-size: 8.5
+  cell-padding: [2, 4, 2, 4]
+  head:
+    background-color: #e8eef7
+    font-color: #1c1c1c
+  border-color: #c8d0da
+  grid-color: #dde3ea
+  body:
+    stripe-background-color: #fafbfd
+code:
+  font-size: 8.5
+  line-height: 1.2
+codespan:
+  font-size: 0.92em
+  font-color: #33506f
+caption:
+  font-size: 8.5
+footer:
+  recto:
+    left:
+      content: 'OpenVG 1.1 Accelerator Core: Datasheet, {revnumber}'
+    right:
+      content: '{page-number}'
+  verso:
+    left:
+      content: 'OpenVG 1.1 Accelerator Core: Datasheet, {revnumber}'
+    right:
+      content: '{page-number}'

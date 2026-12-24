@@ -1,0 +1,887 @@
+= OpenVG 1.1 Accelerator Core: Datasheet
+:revnumber: 1.0
+:revdate: 2026-12-24
+:doctype: book
+:toc:
+:toclevels: 2
+:sectnums:
+:sectnumlevels: 3
+:icons: font
+:imagesdir: images
+:source-highlighter: rouge
+:table-caption: Table
+:figure-caption: Figure
+:xrefstyle: short
+:chapter-signifier:
+:pdf-page-size: A4
+:reproducible:
+
+== Overview
+
+This document describes the SystemVerilog core in `rtl/`: what it does, its signals, clock and
+reset, registers, and how to integrate it. It applies to the core whose register `VERSION` reads
+`0x00010100`.
+
+The core draws OpenVG 1.1 paths and images into a surface in memory. Software writes the state of
+one drawing operation to registers, starts it, and waits for an interrupt. The core reads the path,
+images and masks over an AXI4 master, and writes the pixels back over the same port.
+
+=== Features
+
+* Path rendering: lines, quadratic and cubic curves, arcs; non-zero and even-odd fill rule
+* Anti-aliasing with 1, 8 or 32 samples per pixel, coverage applied in linear light
+* Surfaces with 1, 4 or 32 colour samples per pixel
+* Surface sizes up to 16384 x 16384 pixels, 1 to 32 bits per pixel, sRGB or linear, premultiplied or not
+* Paint: solid colour, linear and radial gradient with up to 258 stops, pattern
+* Images: affine and perspective transformation; nearest, bilinear, or elliptical filter on mip levels
+* Colour transformation, 10 blend modes, mask layer, up to 32 scissor rectangles
+* Non-blocking texture cache, 16 KB by default; size, ways and line size are parameters
+* One 128-bit AXI4 master, one AXI4-Lite slave, one level interrupt
+* AXI error responses stop the operation and raise the interrupt
+* One clock, reset synchroniser included
+* All large memories are SRAMs with one read and one write port
+
+The core does no floating-point arithmetic. Registers and paths contain IEEE 754 single-precision
+numbers, which are converted to fixed point on entry.
+
+=== What software does
+
+The core has no stroker, no text engine and no image filters. The driver in `sw/driver` turns strokes
+into polygons, converts arcs to centre form (<<path-format>>), and computes gradient and texture matrices.
+
+=== Status
+
+The core gives exactly the same bytes as the C reference model `sw/cmodel/vg_core.c`, which passes the
+Khronos conformance tests (<<verification>>).
+
+IMPORTANT: The RTL has been linted and simulated with Verilator only. It has not been synthesised, so
+this document gives no clock frequency, area or power.
+
+== Block diagram
+
+.Block diagram of `vg_top`
+image::block_diagram.svg[width=100%]
+
+.Modules
+[cols="1m,3",options="header"]
+|===
+|Module |Function
+|vg_top |The block to integrate: `vg_core`, SRAMs and reset synchroniser
+|vg_rst_sync |Reset synchroniser: asynchronous assertion, synchronous release
+|vg_sram |Behavioural model of an SRAM, to be replaced by macros
+|vg_core |All logic; has one group of ports per kind of SRAM
+|vg_regs |Register file, conversion from floating to fixed point, interrupt
+|vg_fe |Path front end: fetch, transformation, curves and arcs to straight edges
+|vg_tiler |Edge store; visits the 64x8 pixel tiles of a shape and sends the edges of each tile
+|vg_raster |Winding numbers and coverage, up to 64 pixels per clock
+|vg_resolve |Reads the coverage buffer back and clears it
+|vg_pixel |Dispatch, mask, shading, split into memory lines
+|vg_grad, vg_ramp |Gradient position and colour ramp
+|vg_tex, vg_ewa, vg_cache |Texture unit, elliptical filter set-up, caches for texels and mask
+|vg_color |Premultiplication, sRGB and luminance conversion, colour transformation
+|vg_rop |Blending and destination line cache
+|vg_axi |Joins all memory clients on one AXI4 master
+|vg_lib |FIFOs, delay lines, dividers, square roots
+|vg_pkg, vg_rom_pkg |Types, functions, number formats and tables
+|===
+
+A drawing operation passes the units from left to right. A solid colour skips the mask and shading
+stages when no mask is used, so up to 64 pixels with the same colour are handled in one clock.
+
+== Parameters
+
+The parameters belong to `vg_top` and `vg_core`. Illegal values stop elaboration with a message.
+The pictures don't depend on any of them.
+
+.Parameters
+[cols="2m,1,5",options="header"]
+|===
+|Parameter |Default |Meaning
+|TC_SIZE |16384 |Texture cache, bytes; a power of 2. The cache has 4 banks with at least 2 sets each.
+|TC_WAYS |4 |Texture cache, ways: 1, 2, 4, 8, 16
+|TC_LINE |64 |Texture cache, bytes per line: 16, 32, 64, 128
+|MC_SIZE |1024 |Mask cache, bytes; a power of 2
+|MC_WAYS |2 |Mask cache, ways: 1, 2, 4, 8, 16
+|MC_LINE |64 |Mask cache, bytes per line: 16, 32, 64, 128
+|TC_RD |2048 / TC_LINE |Texture lines in flight, 4 to 128, a power of 2
+|DST_RD |16 |Destination lines in flight, 2 to 128, a power of 2
+|RQD |4 |Read request FIFO, entries, a power of 2
+|WQD |16 |Write address and data FIFOs, lines of 64 bytes, 2 to 128, a power of 2
+|EAW |12 |2^EAW^ edges on the chip; larger shapes go through the edge buffer in memory
+|LANES |16 |Samples per clock and edge in the rasteriser: 8, 16, 32
+|RST_STAGES |2 |Flip-flops of the reset synchroniser, at least 2 (`vg_top` only)
+|===
+
+== Signals
+
+All signals are synchronous to the rising edge of `clk`, except `rst_n`.
+
+=== Clock, reset, interrupt
+
+[cols="2m,1,1,5",options="header"]
+|===
+|Signal |Direction |Width |Description
+|clk |in |1 |Clock for all flip-flops and SRAMs
+|rst_n |in |1 |Reset, active low, asynchronous. May change at any time (<<reset>>).
+|irq |out |1 |Interrupt, level, active high: some bit is set in both `IRQ_STATUS` and `IRQ_ENABLE`
+|===
+
+=== AXI4-Lite slave: registers
+
+[cols="2m,1,1,5",options="header"]
+|===
+|Signal |Direction |Width |Description
+|s_awvalid |in |1 |Write address valid
+|s_awready |out |1 |Write address accepted
+|s_awaddr |in |15 |Write address, bytes; a multiple of 4
+|s_wvalid |in |1 |Write data valid
+|s_wready |out |1 |Write data accepted, always together with the address
+|s_wdata |in |32 |Write data
+|s_wstrb |in |4 |Ignored: every write is a whole word
+|s_bvalid |out |1 |Write response valid
+|s_bready |in |1 |Write response accepted
+|s_bresp |out |2 |Always `00` (OKAY)
+|s_arvalid |in |1 |Read address valid
+|s_arready |out |1 |Read address accepted
+|s_araddr |in |15 |Read address, bytes; a multiple of 4
+|s_rvalid |out |1 |Read data valid
+|s_rready |in |1 |Read data accepted
+|s_rdata |out |32 |Read data
+|s_rresp |out |2 |Always `00` (OKAY)
+|===
+
+There is no `AWPROT` and no `ARPROT`. `s_awready` and `s_wready` depend on `s_awvalid` and `s_wvalid`
+in the same clock: address and data are accepted together, when both are present. A master that
+waits for `s_awready` before it drives `s_wvalid` never gets it; put a register slice in between.
+
+.AXI4-Lite write
+image::axil_write.svg[width=80%]
+
+.AXI4-Lite read
+image::axil_read.svg[width=80%]
+
+A write can be accepted in every clock. Exceptions: the packed colour registers `CRAMP_COLOR` take
+seven clocks, and a write waits while the previous response hasn't been taken. One read is
+handled at a time and takes three clocks. A read waits for up to two clocks until earlier writes have
+taken effect, so the first `STATUS` read after a start already shows the core busy.
+
+[#axi-signals]
+=== AXI4 master: memory
+
+[cols="2m,1,1,5",options="header"]
+|===
+|Signal |Direction |Width |Description
+|m_arvalid |out |1 |Read address valid
+|m_arready |in |1 |Read address accepted
+|m_araddr |out |32 |Read address, aligned to the length of the burst
+|m_arid |out |4 |Client, 0 to 5
+|m_arlen |out |8 |Beats - 1: 0, 1, 3 or 7
+|m_arsize |out |3 |Always `100` (16 bytes)
+|m_arburst |out |2 |Always `01` (INCR)
+|m_rvalid |in |1 |Read data valid
+|m_rready |out |1 |Always 1
+|m_rdata |in |128 |Read data
+|m_rid |in |4 |Client
+|m_rlast |in |1 |Ignored, the core counts the beats
+|m_rresp |in |2 |Bit 1 = 1 (SLVERR, DECERR): stops the operation (<<bus-errors>>)
+|m_awvalid |out |1 |Write address valid
+|m_awready |in |1 |Write address accepted
+|m_awaddr |out |32 |Write address, a multiple of 16
+|m_awid |out |4 |Client, 0 to 2
+|m_awlen |out |8 |Beats - 1: 0 to 3
+|m_awsize |out |3 |Always `100` (16 bytes)
+|m_awburst |out |2 |Always `01` (INCR)
+|m_wvalid |out |1 |Write data valid
+|m_wready |in |1 |Write data accepted
+|m_wdata |out |128 |Write data
+|m_wstrb |out |16 |Byte enables
+|m_wlast |out |1 |Last beat of the burst
+|m_bvalid |in |1 |Write response valid
+|m_bready |out |1 |Always 1
+|m_bid |in |4 |Client
+|m_bresp |in |2 |Bit 1 = 1 (SLVERR, DECERR): stops the operation (<<bus-errors>>)
+|===
+
+The other AXI4 signals don't exist. Suggested values at the interconnect: `AxCACHE` = `0011` (normal
+memory, not cacheable, bufferable), `AxLOCK` = 0, `AxQOS` = 0, `AxPROT` as the system requires.
+
+<<memory-interface>> describes order and number of the transactions.
+
+[#sram-ports]
+=== SRAM ports of `vg_core`
+
+`vg_top` connects these ports to `vg_sram`. They matter only if you use `vg_core` directly, for example
+to place the macros outside of the block. Every group has the same signals:
+
+[cols="1m,1,5",options="header"]
+|===
+|Suffix |Direction |Description
+|_we |out |Write enable: one bit per SRAM, for the tag SRAMs one bit per way
+|_wa |out |Write address
+|_wm |out |Bits to write, only `dst`
+|_wd |out |Write data
+|_re |out |Read enable
+|_ra |out |Read address
+|_rd |in |Read data, valid one clock after `_re`
+|===
+
+<<srams>> lists the groups with their sizes.
+
+[#clock-reset]
+== Clock and reset
+
+=== Clock
+
+The core has one clock, `clk`. All flip-flops and SRAMs use its rising edge. There are no clock
+gates, no generated clocks and no clock domain crossings except the reset input. If the bus runs on
+another clock, put the clock converters outside of the core. `clk` may be stopped at any time; the
+core then keeps its state.
+
+[#reset]
+=== Reset
+
+`rst_n` is active low. It may be asserted and released at any time, independently of the clock.
+`vg_top` contains a synchroniser, `vg_rst_sync`:
+
+* *Assertion is asynchronous.* The core is in reset as soon as `rst_n` goes low, even without a clock.
+* *Release is synchronous.* The internal reset goes high with the second rising clock edge after `rst_n`
+(`RST_STAGES` edges in general). All flip-flops leave reset in the same clock.
+
+.Reset synchroniser with `RST_STAGES` = 2
+image::reset_sync.svg[width=100%]
+
+[source,systemverilog]
+----
+always_ff @(posedge clk or negedge arst_n)
+  if (!arst_n) begin
+    meta <= '0;
+    rst_n <= 1'b0;
+  end else begin
+    meta <= (STAGES-1)'({meta, 1'b1});
+    rst_n <= meta[STAGES-2];
+  end
+----
+
+Only `meta[0]` can become metastable, when `rst_n` is released close to a clock edge. It has a whole
+clock to settle before the next flip-flop samples it. Set `RST_STAGES` to 3 for a high clock frequency.
+
+There is no minimum pulse width beyond what the clear pins of the flip-flops need. `rst_n` must be free
+of glitches: a short low pulse resets the core.
+
+`vg_core` has no synchroniser. If you use it without `vg_top`, its `rst_n` must be released
+synchronously to `clk`.
+
+=== What is reset
+
+* Control: state machines, valid bits, FIFO levels, counters and the registers of the register map are
+reset asynchronously.
+* After an AXI error the core resets its own units once more, through the flip-flop `unit_rst_n`; the registers keep
+their values (<<bus-errors>>).
+* Data: pipeline registers and FIFO contents have no reset. They are only used together with a valid bit.
+* SRAMs have no reset. The core initialises the register copy and the winding SRAMs, see below.
+
+During reset `s_awready`, `s_wready`, `s_arready`, `s_bvalid`, `s_rvalid`, `m_arvalid`, `m_awvalid`,
+`m_wvalid` and `irq` are 0. `m_rready` and `m_bready` are always 1. The write enables of the register
+copy and of the winding SRAMs are 1 during reset; this does no harm because their contents are
+written again afterwards.
+
+=== Initialisation
+
+After reset the core writes the reset values into the register copy (2048 clocks) and clears the
+winding SRAMs (512 clocks, at the same time). Until this is done, the slave accepts no address: an early
+access simply waits. No software action is needed.
+
+.Initialisation after reset (not to scale)
+image::reset_init.svg[width=100%]
+
+=== Reset during an operation
+
+The core may be reset in the middle of an operation. Observe the following:
+
+* Reset the interconnect, or at least drain the port, together with the core. The core forgets its
+transactions, and answers that arrive after the reset would be mistaken for new ones. A burst that is
+cut off violates the AXI protocol as well.
+* The surface contains part of the drawing.
+* All registers have their reset values, and the contents of the gradient stops (`RAMP_STOP`) are undefined.
+* The core has forgotten which part of the coverage buffer is in use. Set the buffer to 0 before
+you use it again.
+
+There is no software reset: `SOFT_RESET` has no effect.
+
+=== Timing constraints
+
+[source,tcl]
+----
+create_clock -name clk -period $period [get_ports clk]
+# The reset input only drives the clear pins of the synchroniser.
+set_false_path -from [get_ports rst_n]
+----
+
+Leave the recovery and removal checks from the output of the synchroniser, and from `unit_rst_n` in `vg_core`, to
+the flip-flops of the core switched on: these paths must meet the clock period. The reset net has a large fan-out and needs a buffer
+tree. For scan test, add a multiplexer behind the synchroniser and behind `unit_rst_n` that selects the test reset; the
+RTL doesn't contain one.
+
+== Registers
+
+=== Rules
+
+* Accesses are 32 bits wide, at addresses that are multiples of 4.
+* Write registers only while the core is idle. A write during an operation changes the drawing, and a
+second start is lost. Only `IRQ_STATUS` and `IRQ_ENABLE` may be written at any time.
+* The registers keep their values, so only changes need to be written.
+* A register reads back what was last written to its address. Exceptions are marked in the tables.
+* Addresses without a register can be written and read below `0x2000` but have no effect. Addresses from
+`0x2000` read 0.
+* `float` is IEEE 754 single precision. Values out of range saturate; NaN and infinity count as very
+large numbers, denormals as 0.
+
+Access: *RW* read and write, *RO* read only, *WO* write only, *W1C* writing 1 clears the bit, *CMD*
+writing starts something.
+
+=== Register map
+
+.Address map
+[cols="1m,3",options="header"]
+|===
+|Address |Contents
+|0x0000 - 0x0014 |Control, status, interrupt, version
+|0x0020 - 0x0054 |Surface, scissor
+|0x0060 - 0x008C |Path matrix, fill rule, blend mode, image mode
+|0x00A0 |Solid colour, packed
+|0x0100 - 0x0110 |Path
+|0x0120 - 0x01D0 |Gradient, first 16 stops packed
+|0x01E8 - 0x01FC |Image enable, mask layer
+|0x0204 - 0x0278 |Edge buffer, anti-aliasing, solid colour, surface format, colour transformation, coverage buffer
+|0x0300 - 0x0310 |Performance counters, cache switch
+|0x0600 - 0x07FF |32 scissor rectangles
+|0x1000 - 0x13FF |Texture unit 0: image
+|0x1400 - 0x17FF |Texture unit 1: pattern
+|0x2000 - 0x403F |258 gradient stops
+|===
+
+=== Control and status
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x000 |CTRL |CMD |0 |Starts an operation, see <<ctrl>>
+|0x004 |STATUS |RO |0x00000001 |State of the core, see <<status>>
+|0x008 |IRQ_STATUS |W1C |0 |Events, see <<irq>>
+|0x00C |IRQ_ENABLE |RW |0 |Events that raise `irq`, same bits as `IRQ_STATUS`
+|0x014 |VERSION |RO |0x00010100 |Version of the core
+|===
+
+[#ctrl]
+.CTRL
+[cols="1,2m,6",options="header"]
+|===
+|Bit |Name |Description
+|0 |START |1: draw the path
+|3 |CLEAR |1: fill the surface inside the scissor rectangles, without a path; wins over START
+|others |- |No effect
+|===
+
+[#status]
+.STATUS
+[cols="1,2m,6",options="header"]
+|===
+|Bit |Name |Description
+|0 |IDLE |1: no operation is running
+|1 |FE_BUSY |Opposite of IDLE
+|2 |BE_BUSY |Opposite of IDLE
+|30 |BUS_ERROR |The last operation was stopped by an AXI error response (<<bus-errors>>). 0 while an operation is running.
+|31 |ERROR |The last operation ended with an error of any kind (<<errors>>). 0 while an operation is running.
+|===
+
+[#irq]
+.IRQ_STATUS, IRQ_ENABLE
+[cols="1,2m,6",options="header"]
+|===
+|Bit |Name |Description
+|0 |DONE |Operation finished, all pixels are in memory
+|1 |FE_DONE |Set together with DONE
+|2 |BE_DONE |Set together with DONE
+|30 |BUS_ERROR |Set together with DONE and ERROR after an AXI error response
+|31 |ERROR |Set together with DONE if there was an error
+|===
+
+=== Surface
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x020 |SURF_ADDR |RW |0 |Address of row 0; a multiple of the pixel size
+|0x024 |SURF_STRIDE |RW |0 |Bytes from one row to the next, signed; a multiple of the pixel size
+|0x028 |SURF_WIDTH |RW |0 |Pixels per row, 0 to 16384
+|0x02C |SURF_HEIGHT |RW |0 |Rows, 0 to 16384
+|0x224 |SURF_PIXBITS |RW |0x01508888 |Pixel format, see <<pixbits>>
+|0x228 |SURF_PIXSHIFT |RW |0x00081018 |Pixel format, see <<pixshift>>
+|0x22C |SURF_SAMPLES |RW |1 |Colour samples per pixel: 1, 4, 32. The samples of a pixel are stored next to each other like pixels.
+|0x210 |AA_SAMPLES |RW |2 |Quality of the edges if SURF_SAMPLES is 1. 0: 1 sample per pixel, 1: 8 samples, 2: 32 samples with weights
+|===
+
+[#pixbits]
+.SURF_PIXBITS, TEX_PIXBITS
+[cols="1,6",options="header"]
+|===
+|Bits |Description
+|3:0, 7:4, 11:8, 15:12 |Bits of red, green, blue, alpha, 0 to 8; 0: channel not present, reads as 1.0
+|19:16 |Bits of luminance, 0 to 8; not 0: the pixel consists of luminance only
+|22:20 |Log2 of the bits per pixel: 0 to 5
+|24 |1: sRGB encoded, 0: linear
+|25 |1: colour is premultiplied by alpha
+|26 |1: luminance
+|===
+
+[%unbreakable]
+--
+[#pixshift]
+.SURF_PIXSHIFT, TEX_PIXSHIFT
+[cols="1,6",options="header"]
+|===
+|Bits |Description
+|4:0, 12:8, 20:16, 28:24 |Position of the lowest bit of red, green, blue, alpha in the pixel
+|===
+--
+
+Pixels are little-endian. With 1 or 4 bits per pixel, the first pixel is in the lowest bits of the byte.
+
+=== Scissor
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x050 |SCISSOR_EN |RW |0 |Bit 0 = 1: draw only inside the union of the rectangles
+|0x054 |SCISSOR_COUNT |RW |1 |Number of rectangles, 0 to 32; 0 draws nothing
+|0x600 + 16n |SCISSOR_RECT(n, 0) |RW |0 |Rectangle n = 0 to 31: left border in pixels, signed
+|0x604 + 16n |SCISSOR_RECT(n, 1) |RW |0 |First row, signed
+|0x608 + 16n |SCISSOR_RECT(n, 2) |RW |0 |Width; 0 or less: empty
+|0x60C + 16n |SCISSOR_RECT(n, 3) |RW |0 |Height; 0 or less: empty
+|0x040 - 0x04C |SCISSOR_X, _Y, _W, _H |RW |0 |Rectangle 0 again. The last write counts.
+|===
+
+=== Path, transformation, blending
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x060 |MATRIX_SX |RW |1.0 |float; x~surface~ = SX x + SHX y + TX
+|0x064 |MATRIX_SHX |RW |0 |float
+|0x068 |MATRIX_TX |RW |0 |float
+|0x06C |MATRIX_SHY |RW |0 |float; y~surface~ = SHY x + SY y + TY
+|0x070 |MATRIX_SY |RW |1.0 |float
+|0x074 |MATRIX_TY |RW |0 |float
+|0x080 |FILL_RULE |RW |0 |1: even-odd, else non-zero
+|0x088 |BLEND_MODE |RW |1 |0 SRC, 1 SRC_OVER, 2 DST_OVER, 3 SRC_IN, 4 DST_IN, 5 MULTIPLY, 6 SCREEN, 7 DARKEN, 8 LIGHTEN, 9 ADDITIVE
+|0x08C |IMAGE_MODE |RW |0 |0: image alone, 1: image times paint, 2: stencil
+|0x100 |PATH_ADDR |RW |0 |Address of the path; a multiple of 4
+|0x104 |PATH_SIZE |RW |0 |Size of the path in bytes; a multiple of 4
+|0x108 |PATH_SCALE |RW |1.0 |float; factor for all coordinates, 0 counts as 1.0
+|0x10C |PATH_BIAS |RW |0 |float; added after the factor
+|0x110 |PATH_KICK |CMD |0 |Bit 0 = 1: the same as START in CTRL
+|0x204 |TILE_LIST_ADDR |RW |0 |Edge buffer, a multiple of 64 (<<buffers>>)
+|===
+
+=== Solid colour and colour transformation
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x0A0 |FILL_COLOR |RW |0 |Solid colour, 8 bits each: red 31:24, green 23:16, blue 15:8, alpha 7:0. sRGB, not premultiplied.
+|0x214 |FILL_COLOR_R_F |RW |0 |float; the same colour at full precision. The last write counts.
+|0x218 |FILL_COLOR_G_F |RW |0 |float
+|0x21C |FILL_COLOR_B_F |RW |0 |float
+|0x220 |FILL_COLOR_A_F |RW |1.0 |float
+|0x230 |COLOR_XFORM_EN |RW |0 |Bit 0 = 1: colour transformation on
+|0x234 - 0x240 |COLOR_XFORM_0 - 3 |RW |0 |float; factors for red, green, blue, alpha, up to ±128
+|0x244 - 0x250 |COLOR_XFORM_4 - 7 |RW |0 |float; offsets for red, green, blue, alpha, up to ±2
+|===
+
+=== Gradient
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x120 |GRAD_TYPE |RW |0 |Paint: 0 solid, 1 linear, 2 radial, 3 pattern (texture unit 1)
+|0x124 |GRAD_GX |RW |0 |float; linear: g = GX x + GY y + G0. Radial: p~x~ = GX x + GY y + G0
+|0x128 |GRAD_GY |RW |0 |float
+|0x12C |GRAD_G0 |RW |0 |float
+|0x130 |GRAD_RHO |RW |0 |float; linear: filter width, the change of g over one pixel
+|0x134 |GRAD_D |RW |0 |float; radial: 1 / (1 - FX^2^ - FY^2^)
+|0x138 |GRAD_SPREAD |RW |0 |Outside of 0 to 1: 0 pad, 1 repeat, 2 reflect
+|0x13C |GRAD_GHX |RW |0 |float; radial: p~y~ = GHX x + GHY y + GH0
+|0x1C4 |GRAD_GHY |RW |0 |float
+|0x1C8 |GRAD_GH0 |RW |0 |float
+|0x1CC |GRAD_FX |RW |0 |float; radial: focus
+|0x1D0 |GRAD_FY |RW |0 |float
+|0x1C0 |CRAMP_COUNT |RW |2 |Number of stops, 2 to 258. The first stop is at 0, the last one at 1.
+|0x254 |RAMP_PREMULT |RW |0 |Bit 0 = 1: interpolate premultiplied colours
+|0x140 + 8n |CRAMP_OFFSET(n) |RW |0 |float; position of stop n = 0 to 15
+|0x144 + 8n |CRAMP_COLOR(n) |RW |0 |Colour of stop n, packed as in FILL_COLOR
+|0x2000 + 32n |RAMP_STOP(n), 0 |WO |undefined |float; position of stop n = 0 to 257
+|0x2004 + 32n |RAMP_STOP(n), 1 - 4 |WO |undefined |float; red, green, blue, alpha of stop n
+|===
+
+x and y are the coordinates of the pixel centre on the surface. For a radial gradient, p and the focus
+are measured from the centre of the circle, in units of its radius. `CRAMP_OFFSET` and `CRAMP_COLOR`
+write to the same table as `RAMP_STOP`; write all stops in use after a reset. The table is prepared
+again at the start of the next gradient after a change.
+
+=== Image and pattern
+
+Texture unit u = 0 is the drawn image, u = 1 the pattern paint. The base address is
+`0x1000` + `0x400` u.
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x1E8 |IMAGE_EN |RW |0 |Bit 0 = 1: draw with the image of texture unit 0
+|+ 0x000 |TEX_PIXBITS |RW |0 |Texel format, see <<pixbits>>
+|+ 0x004 |TEX_PIXSHIFT |RW |0 |Texel format, see <<pixshift>>
+|+ 0x008 |TEX_ORG_X |RW |0 |Offset of the image in its rows, in texels
+|+ 0x010 |TEX_TILING |RW |0 |Outside of the image: 0 fill colour, 1 pad, 2 repeat, 3 reflect
+|+ 0x014 |TEX_QUALITY |RW |0 |0 nearest texel, 1 bilinear, 2 elliptical filter on mip levels
+|+ 0x018 |TEX_LEVELS |RW |1 |Number of mip levels, 1 to 15
+|+ 0x020 - 0x040 |TEX_MATRIX(0 - 8) |RW |identity |float; 3x3 matrix, row by row, from surface to texel coordinates of level 0
+|+ 0x044 |TEX_PROJ |RW |0 |Bit 0 = 1: perspective, the last row isn't 0 0 1
+|+ 0x048 - 0x054 |TEX_FILL(0 - 3) |RW |0 |float; fill colour: red, green, blue, alpha, sRGB, not premultiplied
+|+ 0x100 + 16l |TEX_LV(l), 0 |RW |0 |Mip level l = 0 to 14: address of row 0
+|+ 0x104 + 16l |TEX_LV(l), 1 |RW |0 |Bytes from one row to the next, signed
+|+ 0x108 + 16l |TEX_LV(l), 2 |RW |0 |Width in texels, up to 16384
+|+ 0x10C + 16l |TEX_LV(l), 3 |RW |0 |Height in texels, up to 16384
+|===
+
+=== Mask layer
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x1F0 |MASK_ADDR |RW |0 |Address of row 0
+|0x1F4 |MASK_STRIDE |RW |0 |Bytes from one row to the next, signed
+|0x1F8 |MASK_EN |RW |0 |Bit 0 = 1: mask on
+|0x1FC |MASK_BITS |RW |8 |Bits per pixel: 1, 4 or 8. Surfaces with several samples per pixel always have 1 bit per sample.
+|===
+
+=== Coverage buffer
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x270 |COV_ADDR |RW |0 |Address of the coverage buffer; a multiple of 4 (<<buffers>>)
+|0x274 |RASTER_SINK |RW |0 |Bit 0 = 1: operations add their samples to the coverage buffer and don't paint
+|0x278 |COV_RESOLVE |CMD |0 |Any write: paint the coverage buffer and set it to 0
+|===
+
+=== Performance counters
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x300 |PERF_CYCLES |RW |0 |Clocks during which an operation was running
+|0x304 |PERF_EDGES |RW |0 |Edges of all operations
+|0x308 |PERF_CACHE_HIT |RW |0 |Lines found in the texture cache
+|0x30C |PERF_CACHE_MISS |RW |0 |Lines read from memory for the texture cache
+|0x310 |CACHE_OFF |RW |0 |Bit 0 = 1: texture cache off, for measurements. This register isn't in `vg_reg.h`.
+|===
+
+The counters add up until software writes 0.
+
+=== Registers without effect
+
+These registers of `vg_reg.h` can be written and read, but the core doesn't use them: `SOFT_RESET`
+(0x010), `SURF_FORMAT` (0x030), `PAINT_MODE` (0x084), `RENDERING_QUAL` (0x090), `STROKE_COLOR` (0x0A4),
+`STROKE_WIDTH` to `DASH_PATTERN(11)` (0x0B0 - 0x0FC), `TILE_LIST_SIZE` (0x208).
+
+NOTE: `vg_reg.h` gives `DASH_PATTERN(12)` to `DASH_PATTERN(15)` the addresses 0x100 to 0x10C, which are the path registers.
+Don't use them.
+
+== Operation
+
+=== Sequence
+
+. Write the registers of the operation; unchanged ones can be left out.
+. Enable the interrupt: `IRQ_ENABLE` = 1.
+. Start: `CTRL` = 1 (path), `CTRL` = 8 (clear) or `COV_RESOLVE` = 1.
+. Wait for `irq`, or read `STATUS` until bit 0 is 1.
+. Read `STATUS` bit 31 for an error and write `0xFFFFFFFF` to `IRQ_STATUS`.
+
+[source,c]
+----
+wr(SURF_ADDR,   surface);      wr(SURF_STRIDE, 4 * width);
+wr(SURF_WIDTH,  width);        wr(SURF_HEIGHT, height);
+wr(TILE_LIST_ADDR, edge_buffer);
+wr(FILL_COLOR,  0xFF0000FF);                      /* red, opaque */
+wr(PATH_ADDR,   path);         wr(PATH_SIZE, bytes);
+wr(IRQ_ENABLE,  1);
+wr(CTRL,        1);                               /* start */
+wait_for_irq();
+error = rd(STATUS) >> 31;
+wr(IRQ_STATUS,  0xFFFFFFFF);
+----
+
+When the interrupt comes, all pixels have been written and acknowledged by the memory. <<caches>> describes
+what to do about caches.
+
+=== Operations
+
+[cols="1,2,5",options="header"]
+|===
+|Operation |Start |Effect
+|Draw |`CTRL` = 1 |Fills the path with paint, image, mask and blending
+|Draw into the coverage buffer |`CTRL` = 1 with `RASTER_SINK` = 1 |Adds the covered samples of the path to the coverage buffer
+|Clear |`CTRL` = 8 |Fills all scissor rectangles, or the whole surface. Paint, image, mask and blend mode apply as in a draw; for a plain clear set `BLEND_MODE` = 0 and a solid colour.
+|Resolve |`COV_RESOLVE` = 1 |Paints every pixel of the coverage buffer once and sets the buffer to 0
+|===
+
+With the coverage buffer, overlapping shapes are painted as one. The driver uses this for strokes: it draws the
+pieces into the coverage buffer, then resolves with the paint of the stroke.
+
+[#path-format]
+=== Path format
+
+A path is a sequence of 32-bit words. Each command word is followed by its arguments. Bits 4:1 of the
+command word are the command; bit 0 = 1 means relative coordinates. Bits 7:5 must be 0, bits 31:8 are
+ignored.
+
+[%unbreakable]
+--
+.Path commands
+[cols="1m,2,1,5",options="header"]
+|===
+|Code |Command |Words |Arguments (float, unless noted)
+|0x00 |Close |0 |-
+|0x02 |Move |2 |x, y
+|0x04 |Line |2 |x, y
+|0x06 |Horizontal line |1 |x
+|0x08 |Vertical line |1 |y
+|0x0A |Quadratic curve |4 |x0, y0, x1, y1
+|0x0C |Cubic curve |6 |x0, y0, x1, y1, x2, y2
+|0x0E |Smooth quadratic curve |2 |x1, y1
+|0x10 |Smooth cubic curve |4 |x1, y1, x2, y2
+|0x1A |Arc |10 |Cx, Cy, Ux, Uy, Vx, Vy, a0, da, x, y
+|0x1C |Flush |0 |Ends the shape; what follows is a new shape
+|===
+--
+
+The arc is p(t) = p0 + C + U cos(a0 + t da) + V sin(a0 + t da) for t = 0 to 1, where p0 is the current
+point. a0 and da are signed integers in units of 2^-30^ turns; x, y is the end point, always
+absolute. `PATH_SCALE` and `PATH_BIAS` don't apply to arcs. The driver function `vg_setup_arc()` converts
+the four arc commands of OpenVG (0x12 to 0x18), which the core rejects.
+
+Every shape is closed automatically. Curves are divided into 1 to 256 lines, as many as are needed
+to stay within 2^-10^ pixels of the curve. Only very large curves need more than 256 and are less exact.
+
+[#buffers]
+=== Buffers in memory
+
+.Buffers
+[cols="2,3,2,3",options="header"]
+|===
+|Buffer |Size in bytes |Alignment |Used
+|Surface |SURF_STRIDE x height |pixel, 1 byte at least |read and written
+|Path |PATH_SIZE |4 |read
+|Mask |MASK_STRIDE x height |1 |read
+|Images |per mip level |texel, 1 byte at least |read
+|Edge buffer |4 MiB (262144 x 16) |64 |written and read by shapes with more than 2^EAW^ edges
+|Coverage buffer |4 x width x height |4 |written and read when the coverage buffer is used
+|===
+
+The core reads whole cache lines, so it also reads up to 128 bytes around a buffer; it writes only the bytes
+that belong to the drawing. The coverage buffer must contain 0 before its first use. The edge
+buffer needs no preparation, and nothing in it is kept after an operation. `TILE_LIST_ADDR` must point to
+a valid buffer unless no shape has more than 2^EAW^ edges.
+
+[#errors]
+=== Errors
+
+[cols="3,5",options="header"]
+|===
+|Error |Result
+|Illegal path command, or the path ends inside a command |The path ends in front of the command. What was read until then is drawn.
+|More than 262144 edges in one shape |The shape isn't drawn.
+|AXI error response |The operation is stopped, see below.
+|===
+
+All of them set bit 31 of `STATUS` and of `IRQ_STATUS` together with the DONE bits, so `irq` rises if any of
+these bits is enabled. The core can be used again at once.
+
+[#bus-errors]
+=== AXI error responses
+
+SLVERR and DECERR, on read data or on a write response, stop the running operation:
+
+. From the next clock on, no unit can start a new transaction.
+. The core finishes the transactions that are open or already in its FIFOs, as AXI demands. These are at most
+`RQD` reads and `WQD` lines of writes that haven't appeared on the bus yet.
+. All units are reset, except the registers and the register interface. This takes 512 clocks, to clear the winding
+SRAMs.
+. `STATUS` shows IDLE, ERROR and BUS_ERROR. `IRQ_STATUS` gets the bits 0 to 2, 30 and 31, and `irq` rises if one of
+them is enabled.
+
+What software has to know:
+
+* All registers keep their values, gradient stops included. The operation can be started again without writing them.
+* The surface contains part of the drawing.
+* If the operation used the coverage buffer, set the buffer to 0 before you use it again.
+* `PERF_EDGES` doesn't count the edges of the stopped operation.
+* The core doesn't record the address of the error. The interconnect or the memory controller usually does.
+
+The core has no timeout: if the memory never answers, the operation never ends, and only `rst_n` helps.
+
+[#caches]
+=== Caches
+
+The texture cache and the mask cache need no action by software:
+
+* *Initialisation:* the valid bits are flip-flops, which the reset clears. The contents of the cache SRAMs after
+power-up don't matter.
+* *Clearing:* every start (draw, clear or resolve) clears all valid bits in one clock. Each operation therefore
+sees the images and masks that are in memory when it starts, and nothing is kept from one operation to the
+next.
+* *Writing back:* both caches only read. The destination lines in `vg_rop` are written to memory before the operation
+ends.
+
+There is no register to clear the caches. `CACHE_OFF` (0x310) makes every access to the texture cache miss; it is
+meant for measurements. The data cache of the processor is a different matter: clean it before the start for
+everything the core reads, and invalidate it for the surface before the processor reads the result.
+
+[#memory-interface]
+== Memory interface
+
+`vg_axi` joins 6 read clients and 3 write clients. The client number is the AXI ID.
+
+.Read clients, with default parameters
+[cols="1,3,2,2",options="header"]
+|===
+|ID |Client |Bytes per burst |Bursts in flight
+|0 |Path |64 |4
+|1 |Edge buffer |64 |16
+|2 |Coverage buffer, resolve |64 |4
+|3 |Mask |`MC_LINE`: 64 |256 / `MC_LINE`: 4
+|4 |Texture |`TC_LINE`: 64 |`TC_RD`: 32
+|5 |Destination: surface, or coverage buffer |64 |`DST_RD`: 16
+|===
+
+.Write clients
+[cols="1,3,2,2",options="header"]
+|===
+|ID |Client |Bytes per burst |Bursts in flight
+|0 |Edge buffer |64 |up to 255
+|1 |Coverage buffer, resolve sets it to 0 |16 to 64 |up to 255
+|2 |Destination: surface, or coverage buffer |16 to 64 |16
+|===
+
+* Read bursts are aligned to their length, so no burst crosses a 4 KB boundary.
+* Data of different IDs may arrive in any order and may be interleaved. Data of the same ID must arrive in
+the order of the requests, as AXI4 demands.
+* A read is requested only when there is room for its data, so `m_rready` is always 1.
+* Write data follows the order of the write addresses. It may appear before its address has been accepted.
+* A write burst covers the 16-byte words from the first to the last changed byte of a line.
+* A line that is on its way to memory isn't read again before its write response has arrived.
+* All AXI outputs come from FIFOs. No input reaches an output in the same clock.
+
+The FIFOs are made of flip-flops. With the default parameters they hold about 47 Kbit in `vg_axi`; `TC_RD`, `DST_RD` and
+`WQD` change this.
+
+[#srams]
+== SRAMs
+
+.SRAMs with default parameters: 215 KB
+[cols="1m,3,1,2,1,3",options="header"]
+|===
+|Ports |Contents |Count |Words x bits |Kbit |Remarks
+|tct_* |Texture cache tags |4 |16 x 104 |6.5 |write enable per way
+|tcd_* |Texture cache lines |4 |64 x 512 |128.0 |
+|mct_* |Mask cache tags |1 |8 x 52 |0.4 |write enable per way
+|mcd_* |Mask cache lines |1 |16 x 512 |8.0 |
+|edg_* |Edges |1 |4096 x 125 |500.0 |2^EAW^ words
+|lnk_* |Links of the edge lists |1 |4096 x 21 |84.0 |2^EAW^ words
+|wnd_* |Winding numbers |64 |512 x 16 |512.0 |one per sample, two buffers
+|stp_* |Gradient stops as written |1 |2064 x 33 |66.5 |
+|rmp_* |Gradient intervals |2 |258 x 667 |336.1 |two copies for two reads per clock
+|dst_* |Destination lines |2 |16 x 512 |16.0 |write enable per bit
+|reg_* |Copy of the registers |1 |2048 x 32 |64.0 |for reading back
+|===
+
+Requirements for a macro:
+
+* One read and one write port, both on `clk`, or a dual-port macro used this way.
+* Read data is valid one clock after the read enable and stays until the next read enable.
+* Reading and writing the same word in one clock may return anything: the core doesn't use such data. To
+prove this, the model returns wrong data in this case if `VG_SRAM_CHECK` is defined; all simulations
+define it.
+* The contents after power-up don't matter.
+
+To use macros, replace the contents of `vg_sram.sv`, selected by its parameters `W` (bits), `D` (words) and
+`MASK` (write enable per bit), or connect the macros to `vg_core`. The SRAM `dst` needs only a write enable per byte
+if all surfaces have at least 8 bits per pixel.
+
+== Performance
+
+Clocks per pixel from simulation with the default parameters: 256 x 192 pixels, RGBA8888, 40 clocks from a
+read request to the first data, memory accepting one request and 16 bytes per clock.
+
+.Without texture
+[cols="4,2",options="header"]
+|===
+|Operation |Clocks per pixel
+|Solid colour, opaque |0.25
+|Solid colour, translucent |1.01
+|Linear gradient |1.08
+|Radial gradient |2.10
+|===
+
+.With texture
+[cols="4,2,2,2",options="header"]
+|===
+|Image |Clocks per pixel, cache on |Clocks per pixel, cache off |Texture bytes per pixel, cache on
+|Nearest, 1:1 |1.22 |4.32 |4.0
+|Bilinear, rotated 30° |1.22 |8.82 |7.6
+|Bilinear, rotated 90° |1.54 |6.76 |12.0
+|Bilinear, reduced 2x |1.67 |8.82 |21.6
+|Bilinear, perspective |2.01 |8.82 |2.7
+|Elliptical filter, rotated 30° |3.59 |16.08 |8.3
+|Elliptical filter, reduced 3x |8.06 |29.20 |22.2
+|===
+
+0.25 clocks per pixel is the limit of a 128-bit bus with 4 bytes per pixel. With a latency of 120 clocks
+the numbers grow by up to 11 %. `rtl/README.md` lists results for other cache and FIFO sizes.
+
+== Integration
+
+=== Files
+
+Compile `vg_rom_pkg.sv` and `vg_pkg.sv` first, then the other files in `rtl/` in any order. The top module is
+`vg_top`. The code uses SystemVerilog 2012 without vendor primitives. `vg_rom_pkg.sv` is generated from the
+C headers by `rtl/gen_rom_pkg.py`; don't edit it.
+
+=== Checklist
+
+* Replace `vg_sram` by macros, or let the tool infer them.
+* Replace `vg_rst_sync` by the synchroniser cell of the library, if it has one.
+* Connect `rst_n` to a source without glitches, and reset the interconnect together with the core.
+* Tie off the AXI signals that don't exist (<<axi-signals>>).
+* Make sure that the interconnect answers every transaction, also at addresses without a slave (DECERR).
+* Provide 4 MiB for the edge buffer.
+* Add the timing constraints of <<clock-reset>>.
+
+[#verification]
+=== Verification
+
+The simulation runs the C reference model next to the RTL and compares every byte of every operation.
+
+[cols="2,5",options="header"]
+|===
+|Command |Test
+|`make rtl-check` |Lint, unit tests, example programs, random operations; in half of the random runs the core is reset during operations, in half of them the memory answers with errors
+|`make rtl-configs` |Random operations with five other sets of parameters
+|`make rtl-test TEST=A10101` |One Khronos conformance test on the C model and on the RTL
+|`make rtl-cts` |All conformance tests in all 48 configurations
+|===
+
+The reset synchroniser has a unit test that asserts and releases reset in every phase of the clock.
+
+=== This document
+
+The source is `docs/datasheet.adoc`. `make datasheet` builds `docs/datasheet.pdf` with Docker.

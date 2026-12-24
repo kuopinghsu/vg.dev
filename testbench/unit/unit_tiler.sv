@@ -16,11 +16,24 @@ module unit_tiler import vg_pkg::*; #(parameter int EAW = 12, LANES = 16) (
   logic jv, jr, jt, jf, tb, rb, bb; edge_t je; logic [XW-1:0] jy, jx, xs, xe, ys, ye; logic [2:0] jg; logic [63:0] ws;
   chunk_t c;
   logic [7:0] sh;
+  localparam int LKW = EAW + 9;
+  logic edg_we, edg_re, lnk_we, lnk_re;
+  logic [EAW-1:0] edg_wa, edg_ra, lnk_wa, lnk_ra;
+  logic [EDGE_W-1:0] edg_wd, edg_rd;
+  logic [LKW-1:0] lnk_wd, lnk_rd;
+  logic [1:0][NSMP-1:0] wnd_we, wnd_re;
+  logic [1:0][NSMP-1:0][8:0] wnd_wa, wnd_ra;
+  logic [1:0][NSMP-1:0][15:0] wnd_wd, wnd_rd;
+  vg_sram #(.W(EDGE_W), .D(1 << EAW)) u_e (.clk, .we(edg_we), .wa(edg_wa), .wm('1), .wd(edg_wd), .re(edg_re), .ra(edg_ra), .rd(edg_rd));
+  vg_sram #(.W(LKW), .D(1 << EAW)) u_l (.clk, .we(lnk_we), .wa(lnk_wa), .wm('1), .wd(lnk_wd), .re(lnk_re), .ra(lnk_ra), .rd(lnk_rd));
+  for (genvar b = 0; b < 2; b++) for (genvar s = 0; s < NSMP; s++)
+    vg_sram #(.W(16), .D(512)) u_w (.clk, .we(wnd_we[b][s]), .wa(wnd_wa[b][s]), .wm('1), .wd(wnd_wd[b][s]), .re(wnd_re[b][s]), .ra(wnd_ra[b][s]), .rd(wnd_rd[b][s]));
   vg_tiler #(EAW, LANES) u_t (.clk, .rst_n, .start, .cfg, .i_v, .i_r, .i_x0, .i_y0, .i_x1, .i_y1, .i_line, .i_end, .i_last,
     .wq_v, .wq_r, .wq_a, .wq_d, .wq_s(ws), .w_idle, .rq_v, .rq_r, .rq_a, .rs_v, .rs_r, .rs_d,
-    .j_v(jv), .j_r(jr), .j_tile(jt), .j_e(je), .j_y(jy), .j_g(jg), .j_x(jx), .j_first(jf), .xs, .xe, .ys, .ye, .bb_v(bb), .sh, .ras_busy(rb), .done, .err, .n_edges, .busy(tb));
+    .j_v(jv), .j_r(jr), .j_tile(jt), .j_e(je), .j_y(jy), .j_g(jg), .j_x(jx), .j_first(jf), .xs, .xe, .ys, .ye, .bb_v(bb), .sh, .ras_busy(rb), .done, .err, .n_edges, .busy(tb),
+    .edg_we, .edg_wa, .edg_wd, .edg_re, .edg_ra, .edg_rd, .lnk_we, .lnk_wa, .lnk_wd, .lnk_re, .lnk_ra, .lnk_rd);
   vg_raster #(LANES) u_r (.clk, .rst_n, .cfg, .rect, .j_v(jv), .j_r(jr), .j_tile(jt), .j_e(je), .j_y(jy), .j_g(jg), .j_x(jx), .j_first(jf),
-    .xs, .xe, .o_v, .o_r, .o_c(c), .busy(rb));
+    .xs, .xe, .o_v, .o_r, .o_c(c), .busy(rb), .wnd_we, .wnd_wa, .wnd_wd, .wnd_re, .wnd_ra, .wnd_rd);
   assign {o_x, o_y, o_px, o_smp, o_cov} = c;
   assign busy = tb || rb;
 `ifdef DBG

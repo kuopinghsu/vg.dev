@@ -8,6 +8,8 @@
 #   make scenes       random scenes through the OpenVG layer (N per process, SEED)
 #   make fuzz         random register settings (N per process, SEED)
 #   make perf         clocks per pixel of typical jobs, texture cache on and off, two memory latencies
+#   make configs      random register settings on several sizes of caches and FIFOs (configs.sh)
+#   VG_PARAMS="-GTC_LINE=32 -GTC_WAYS=2"   other parameters of vg_top, for any target
 #   TRACE=1           build with waveform support (see vg_sim.cpp)
 #   PROF=1            build that also reports where the clocks go (VG_SIM_STATS)
 ROOT   := $(abspath ../..)
@@ -20,12 +22,16 @@ CC     := gcc
 CFLAGS := -O2 -std=gnu11 -w -I$(CM) -I$(ROOT)/sw/driver -I$(ROOT)/sw/ri/ri/include -DOPENVG_STATIC_LIBRARY -DEGL_STATIC_LIBRARY
 WRAP   := $(patsubst %,$(OUT)/%.o,vg_cmodel vg_image vg_path vg_openvg)
 LIBS   := -lm -lc++ -lpthread
-VFLAGS := -O3 --x-assign fast --x-initial fast --noassert -Wno-fatal -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-DECLFILENAME $(if $(TRACE),--trace) $(if $(PROF),--public-flat-rw) $(VG_PARAMS)
+VFLAGS := -DVG_SRAM_CHECK -O3 --x-assign fast --x-initial fast --noassert -Wno-fatal -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-DECLFILENAME $(if $(TRACE),--trace) $(if $(PROF),--public-flat-rw) $(VG_PARAMS)
 
 all: $(LIB) $(WRAP)
 
-$(OUT)/Vvg_top__ALL.a: $(RTL)
-	@mkdir -p $(OUT); echo 'building the RTL simulation, up to a minute'
+# rebuild when the parameters change
+$(OUT)/params: FORCE
+	@mkdir -p $(OUT); echo '$(VG_PARAMS)' | cmp -s - $@ || echo '$(VG_PARAMS)' > $@
+FORCE:
+$(OUT)/Vvg_top__ALL.a: $(RTL) $(OUT)/params
+	@echo 'building the RTL simulation, up to a minute'
 	verilator --cc --build -j 6 $(VFLAGS) -CFLAGS "-O3 -march=native" --Mdir $(OUT) --top-module vg_top $(RTL) > $(OUT)/verilator.log 2>&1 || { tail -40 $(OUT)/verilator.log; exit 1; }
 
 VROOT := $(shell verilator -V 2>/dev/null | awk '$$1=="VERILATOR_ROOT" && $$2=="=" && $$3 {print $$3; exit}')
@@ -78,6 +84,9 @@ perf: $(OUT)/perf
 scenes fuzz: %: $(OUT)/%
 	@./run.sh $@ $(OUT) $(N) $(SEED)
 
-.PHONY: all test cts examples scenes fuzz perf clean
+configs:
+	@./configs.sh $(BUILD) $(N) $(SEED)
+
+.PHONY: all test cts examples scenes fuzz perf configs clean FORCE
 clean:
-	rm -rf $(BUILD)/rtl/cosim $(BUILD)/rtl/cosim_trace $(BUILD)/rtl/cosim_prof
+	rm -rf $(BUILD)/rtl/cosim $(BUILD)/rtl/cosim_trace $(BUILD)/rtl/cosim_prof $(BUILD)/configs

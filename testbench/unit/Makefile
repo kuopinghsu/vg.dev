@@ -4,7 +4,7 @@
 #   make vg_fe      one of them (SEED=n: other random numbers, where the test supports it)
 ROOT  := $(abspath ../..)
 BUILD ?= $(ROOT)/build
-UNITS := vg_fe vg_grad vg_ramp unit_color unit_tex unit_tiler
+UNITS := vg_rst_sync vg_fe vg_grad unit_ramp unit_color unit_tex unit_tiler
 
 all:
 	@$(MAKE) -s -j3 $(UNITS)
