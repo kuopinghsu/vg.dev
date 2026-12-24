@@ -1,0 +1,184 @@
+// vg_color.sv - pipelined colour blocks: premultiply, unpremultiply, sRGB, luminance,
+// colour-space conversion and the OpenVG colour transform.  All accept one colour per
+// enabled clock (ce) and have a fixed latency; valid bits are kept by the caller.
+
+module vg_premul import vg_pkg::*; (input logic clk, ce, en, input col_t d, output col_t q);
+  logic [2:0][2*CF+1:0] p;
+  chan_t a;
+  chan_t [2:0] c;
+  assign c = {d.r, d.g, d.b};
+  always_ff @(posedge clk) if (ce) begin
+    for (int i = 0; i < 3; i++) p[i] <= (2*CF+2)'(c[i]) * (2*CF+2)'(en ? d.a : ONE);
+    a <= d.a;
+    q.r <= chan_t'((p[2] + (2*CF+2)'(ONE >> 1)) >> CF);
+    q.g <= chan_t'((p[1] + (2*CF+2)'(ONE >> 1)) >> CF);
+    q.b <= chan_t'((p[0] + (2*CF+2)'(ONE >> 1)) >> CF);
+    q.a <= a;
+  end
+endmodule
+
+// c / a for three channels: restoring division, DIV_BPS quotient bits per stage.
+module vg_unpremul import vg_pkg::*; (input logic clk, ce, en, input col_t d, output col_t q);
+  localparam int NS = CF / DIV_BPS;
+  typedef struct packed {
+    logic byp, zero;                       // pass the input; alpha is zero
+    logic [2:0] one;                       // c >= a: result is 1.0
+    chan_t a;
+    chan_t [2:0] rem;                      // partial remainder, or the input when byp
+    logic [2:0][CF-1:0] q;
+  } st_t;
+  st_t s [NS+1];
+  function automatic st_t step(input st_t x, input int k);
+    st_t r;
+    logic [CF+1:0] t;
+    r = x;
+    if (!x.byp)
+      for (int c = 0; c < 3; c++)
+        for (int b = 0; b < DIV_BPS; b++) begin
+          t = {r.rem[c], x.a[CF - k * DIV_BPS - b]};       // next bit of a >> 1: rounding term
+          if (t >= {1'b0, x.a}) begin r.rem[c] = chan_t'(t - {1'b0, x.a}); r.q[c] = {r.q[c][CF-2:0], 1'b1}; end
+          else begin r.rem[c] = chan_t'(t); r.q[c] = {r.q[c][CF-2:0], 1'b0}; end
+        end
+    return r;
+  endfunction
+  always_ff @(posedge clk) if (ce) begin
+    s[0].byp  <= !en || d.a == ONE;
+    s[0].zero <= d.a == 0;
+    s[0].one  <= {d.r >= d.a, d.g >= d.a, d.b >= d.a};
+    s[0].a    <= d.a;
+    s[0].rem  <= {d.r, d.g, d.b};
+    s[0].q    <= '0;
+    for (int k = 0; k < NS; k++) s[k+1] <= step(s[k], k);
+  end
+  function automatic chan_t sel(input st_t x, input int c);
+    return x.byp ? x.rem[c] : x.zero ? '0 : x.one[c] ? ONE : chan_t'(x.q[c]);
+  endfunction
+  assign q = {sel(s[NS], 2), sel(s[NS], 1), sel(s[NS], 0), s[NS].a};
+endmodule
+
+// sRGB -> linear, one channel, latency INV_LAT.
+module vg_gamma_inv import vg_pkg::*; (input logic clk, ce, en, input chan_t c, output chan_t q);
+  localparam int G = 24 - CF;
+  logic byp1, byp2, lin1, lin2;
+  chan_t c1, c2;
+  logic [ROM_INV_AW+ROM_INV_DW-1:0] rom;
+  logic [23:0] v1, base2;
+  logic signed [40:0] p2;
+  wire [23:0] v = 24'(c) << G;
+  wire signed [40:0] pr = lin1 ? 41'(v1) * 41'(Q_INV_SLOPE) : 41'($signed(rom[ROM_INV_DW-1:0])) * 41'($signed({1'b0, v1[13:0]}));
+  wire signed [40:0] sh = lin2 ? p2 >>> 24 : p2 >>> 14;
+  wire signed [25:0] sum = 26'($signed({2'b0, base2})) + 26'(sh) + 26'(1 << (G - 1));
+  always_ff @(posedge clk) if (ce) begin
+    byp1 <= !en || c >= ONE; c1 <= c; v1 <= v; lin1 <= v <= 24'(Q_INV_KNEE);
+    rom  <= ROM_INV[v[23:14]];
+    byp2 <= byp1; c2 <= c1; lin2 <= lin1; p2 <= pr; base2 <= lin1 ? '0 : rom[ROM_INV_DW +: 24];
+    q    <= byp2 ? c2 : clamp1(64'(sum >>> G));
+  end
+endmodule
+
+// linear -> sRGB, one channel, latency FWD_LAT.
+module vg_gamma_fwd import vg_pkg::*; (input logic clk, ce, en, input chan_t c, output chan_t q);
+  localparam int G = 24 - CF;
+  logic [3:0] byp;
+  logic lin1, lin2, lin3;
+  chan_t c1, c2, c3;
+  logic [23:0] v1, base3;
+  logic [3:0] k, k1;                       // octave: position of the leading one
+  logic [22:0] n2;                         // mantissa below the leading one
+  logic [ROM_FWD_AW+ROM_FWD_DW-1:0] rom;
+  logic [15:0] v2;
+  logic signed [44:0] p3;
+  wire [23:0] v = 24'(c) << G;
+  always_comb begin
+    k = 4'd9;
+    for (int i = 9; i >= 0; i--) if (v[23 - i]) k = 4'(i);
+  end
+  wire [23:0] nrm = v1 << k1;
+  wire signed [44:0] sh = lin3 ? p3 >>> 24 : p3 >>> 16;
+  wire signed [25:0] sum = 26'($signed({2'b0, base3})) + 26'(sh) + 26'(1 << (G - 1));
+  always_ff @(posedge clk) if (ce) begin
+    byp <= {byp[2:0], !en || c >= ONE};
+    c1 <= c; v1 <= v; k1 <= k; lin1 <= v <= 24'(Q_FWD_KNEE);
+    c2 <= c1; lin2 <= lin1; v2 <= v1[15:0]; n2 <= nrm[22:0]; rom <= ROM_FWD[{k1, nrm[22:16]}];
+    c3 <= c2; lin3 <= lin2; base3 <= lin2 ? '0 : rom[ROM_FWD_DW +: 24];
+    p3 <= lin2 ? 45'(v2) * 45'(Q_FWD_SLOPE) : 45'($signed(rom[ROM_FWD_DW-1:0])) * 45'($signed({1'b0, n2[15:0]}));
+    q  <= byp[2] ? c3 : clamp1(64'(sum >>> G));
+  end
+  wire unused = &{1'b0, byp[3], n2[22:16]};
+endmodule
+
+// Luminance of a linear colour, latency LUM_LAT.
+module vg_luma import vg_pkg::*; (input logic clk, ce, input col_t d, output chan_t q);
+  logic [47:0] r, g, b;
+  wire [47:0] s = r + g + b + 48'(1 << 23);
+  always_ff @(posedge clk) if (ce) begin
+    r <= 48'(d.r) * 48'(Q_LUM_R); g <= 48'(d.g) * 48'(Q_LUM_G); b <= 48'(d.b) * 48'(Q_LUM_B);
+    q <= clamp1(64'(s >> 24));
+  end
+endmodule
+
+// convert() of the C core.  from/to are constant during a draw.  Stages that a user of
+// the block never needs are left out by the HAS_ parameters; latency conv_lat(...).
+module vg_convert import vg_pkg::*; #(parameter bit HAS_INV = 1, HAS_LUM = 1, HAS_FWD = 1) (
+  input logic clk, rst_n, ce, input cs_t from, to, input col_t d, output col_t q);
+  wire diff = from != to, conv = from.srgb != to.srgb || from.lum != to.lum;
+  wire tolum = conv && to.lum && !from.lum;
+  wire en_u  = diff && from.pre;
+  wire en_i  = conv && from.srgb && (!to.srgb || tolum);
+  wire en_f  = conv && to.srgb && (!from.srgb || tolum);
+  wire en_p  = diff && to.pre;
+  wire rep   = conv && (from.lum || to.lum);
+  col_t u, i, l, f;
+  vg_unpremul u_unp (.clk, .ce, .en(en_u), .d, .q(u));
+  if (HAS_INV) begin : g_inv
+    vg_gamma_inv r (.clk, .ce, .en(en_i), .c(u.r), .q(i.r));
+    vg_gamma_inv g (.clk, .ce, .en(en_i), .c(u.g), .q(i.g));
+    vg_gamma_inv b (.clk, .ce, .en(en_i), .c(u.b), .q(i.b));
+    vg_dly #(CF+1, INV_LAT) a (.clk, .rst_n, .ce, .d(u.a), .q(i.a));
+  end else begin : g_ninv
+    assign i = u;
+    wire unused = en_i;
+  end
+  if (HAS_LUM) begin : g_lum
+    chan_t y;
+    col_t  t;
+    vg_luma u_l (.clk, .ce, .d(i), .q(y));
+    vg_dly #(4*(CF+1), LUM_LAT) c (.clk, .rst_n, .ce, .d(i), .q(t));
+    wire chan_t s = tolum ? y : t.r;
+    assign l = rep ? {s, s, s, t.a} : t;
+  end else begin : g_nlum
+    assign l = rep ? {i.r, i.r, i.r, i.a} : i;
+    wire unused = tolum;
+  end
+  if (HAS_FWD) begin : g_fwd
+    vg_gamma_fwd r (.clk, .ce, .en(en_f), .c(l.r), .q(f.r));
+    vg_gamma_fwd g (.clk, .ce, .en(en_f), .c(l.g), .q(f.g));
+    vg_gamma_fwd b (.clk, .ce, .en(en_f), .c(l.b), .q(f.b));
+    vg_dly #(CF+1, FWD_LAT) a (.clk, .rst_n, .ce, .d(l.a), .q(f.a));
+  end else begin : g_nfwd
+    assign f = l;
+    wire unused = en_f;
+  end
+  vg_premul u_pre (.clk, .ce, .en(en_p), .d(f), .q);
+  wire unused_rst = &{1'b0, rst_n};
+endmodule
+
+// OpenVG colour transform on a premultiplied colour, latency XFORM_LAT.
+module vg_color_xform import vg_pkg::*; (
+  input logic clk, ce, en, input logic signed [3:0][23:0] scale, input logic signed [3:0][CF+1:0] bias,
+  input col_t d, output col_t q);
+  col_t u, t;
+  logic signed [3:0][46:0] p;
+  vg_unpremul u_unp (.clk, .ce, .en, .d, .q(u));
+  chan_t [3:0] c, o;                       // r g b a in 0 1 2 3
+  col_t u1;
+  assign c = {u.a, u.b, u.g, u.r};
+  always_comb
+    for (int i = 0; i < 4; i++) o[i] = clamp1(64'($signed(p[i]) >>> 16) + 64'($signed(bias[i])));
+  always_ff @(posedge clk) if (ce) begin
+    for (int i = 0; i < 4; i++) p[i] <= 47'($signed({1'b0, c[i]})) * 47'($signed(scale[i]));
+    u1 <= u;
+    t  <= en ? {o[0], o[1], o[2], o[3]} : u1;
+  end
+  vg_premul u_pre (.clk, .ce, .en, .d(t), .q);
+endmodule
