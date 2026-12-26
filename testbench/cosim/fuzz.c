@@ -6,7 +6,7 @@
  * Fills in vg_core_t directly and so reaches settings that the OpenVG layer rarely or
  * never uses together: every pixel format, 1/4/32 samples, all blend modes, masks of all
  * depths, scissor lists, colour transforms, all image modes, coverage buffer, clears,
- * negative strides, extreme matrices.  vg_sim.cpp does the comparison.
+ * negative strides, extreme matrices, buffers in rows and in tiles.  vg_sim.cpp does the comparison.
  */
 #include "vg_core.h"
 #include <math.h>
@@ -38,17 +38,26 @@ static int format(uint32_t *bits, uint32_t *shift, int surface)
     return p[9];
 }
 
-/* rows in a buffer filled with noise, blocks or one value; returns row 0 */
-static uint8_t *rows(size_t row_bytes, int h, int32_t *stride, void **mem, int align)
+/* zeros on a border that the tiled layout needs */
+static void *aligned(size_t n)
 {
-    size_t st = (row_bytes + align - 1) / align * align + align * pick(4), off = align * pick(16);
-    uint8_t *m = *mem = malloc(off + st * h + 64), v = (uint8_t)rnd();
+    void *p;
+    if (posix_memalign(&p, 4096, n)) exit(2);
+    return memset(p, 0, n);
+}
+
+/* rows (or tiles) in a buffer filled with noise, blocks or one value; returns row 0 */
+static uint8_t *rows(size_t row_bytes, int h, int32_t *stride, void **mem, int align, int tiled)
+{
+    size_t st = tiled ? VG_TILED_STRIDE(row_bytes) + 256 * pick(3) : (row_bytes + align - 1) / align * align + align * pick(4), off = tiled ? 0 : align * pick(16);
+    size_t n = tiled ? VG_TILED_SIZE(st, h) : off + st * h + 64;
+    uint8_t *m = *mem = aligned(n), v = (uint8_t)rnd();
     int kind = pick(4), cell = 1 + pick(12);
-    for (size_t i = 0; i < off + st * h + 64; i++) {
+    for (size_t i = 0; i < n; i++) {
         if (kind == 0 || (kind == 1 && i % (size_t)(cell * 4) == 0) || (kind == 2 && pick(20) == 0)) v = (uint8_t)rnd();
         m[i] = kind == 2 && pick(4) ? (uint8_t)(v ? 255 : 0) : v;
     }
-    if (pick(4) == 0) { *stride = -(int32_t)st; return m + off + st * (h - 1); }
+    if (pick(4) == 0 && !tiled) { *stride = -(int32_t)st; return m + off + st * (h - 1); }
     *stride = (int32_t)st;
     return m + off;
 }
@@ -88,37 +97,42 @@ static uint32_t path(int w, int h, int close_up)
     return n * 4;
 }
 
-static void matrix(int u, int w, int h, int tw, int th)
+/* returns the greatest number of texels per pixel */
+static float matrix(int u, int w, int h, int tw, int th)
 {
-    float a = uni(-3.2f, 3.2f), k = expf(uni(-2.2f, 2.0f)), l = pick(3) ? k : expf(uni(-2.2f, 2.0f)), m[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    int far = pick(8) == 0;                                     /* strongly reduced: the last mip-map levels */
+    float a = uni(-3.2f, 3.2f), k = expf(far ? uni(2, 3.5f) : uni(-2.2f, 2.0f)), l = pick(3) ? k : expf(uni(-2.2f, 2.0f)), m[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
     if (pick(3)) { m[0] = cosf(a) * k; m[1] = -sinf(a) * l; m[3] = sinf(a) * k; m[4] = cosf(a) * l; }
     m[2] = tw / 2.0f - m[0] * w / 2 - m[1] * h / 2 + uni(-9, 9) * (float)pick(2); m[5] = th / 2.0f - m[3] * w / 2 - m[4] * h / 2 + uni(-9, 9) * (float)pick(2);
     int proj = pick(4) == 0;
     if (proj) { m[6] = uni(-1, 1) / w; m[7] = uni(-1, 1) / h; }
     for (int i = 0; i < 9; i++) wf(VG_REG_TEX(u, VG_TEX_MATRIX(i)), m[i]);
     wr(VG_REG_TEX(u, VG_TEX_PROJ), (uint32_t)proj);
+    return k > l ? k : l;
 }
 
 static void *texture(int u, int w, int h, void *old)
 {
     void *mem;
     uint32_t b, s;
-    int l2 = format(&b, &s, 0), tw = 1 + pick(120), th = 1 + pick(120), ox = l2 < 3 && pick(3) == 0 ? pick(9) : 0;
+    int l2 = format(&b, &s, 0), tw = 1 + pick(120), th = 1 + pick(120), ti = pick(3) == 0;
+    int ox = l2 < 3 && pick(3) == 0 ? pick(9) : ti && pick(2) ? pick(99) : 0, oy = pick(ti ? 2 : 9) == 0 ? pick(8) : 0;
     int bytes = l2 > 3 ? 1 << (l2 - 3) : 1;
     int32_t st;
     free(old);
     wr(VG_REG_TEX(u, VG_TEX_PIXBITS), b); wr(VG_REG_TEX(u, VG_TEX_PIXSHIFT), s); wr(VG_REG_TEX(u, VG_TEX_ORG_X), (uint32_t)ox);
+    wr(VG_REG_TEX(u, VG_TEX_ORG_Y), (uint32_t)oy | (rnd() & 8)); wr(VG_REG_TEX(u, VG_TEX_LAYOUT), (uint32_t)ti);
     wr(VG_REG_TEX(u, VG_TEX_TILING), rnd() & 3);
     int q = pick(3), n = q == 2 ? 1 : 1;
     wr(VG_REG_TEX(u, VG_TEX_QUALITY), (uint32_t)q);
     for (int i = 0; i < 4; i++) wf(VG_REG_TEX(u, VG_TEX_FILL(i)), uni(-0.1f, 1.1f));
-    matrix(u, w, h, tw, th);
+    float reach = matrix(u, w, h, tw, th);
     /* mip-map levels share one noisy buffer: only the addressing matters here */
-    c.tex_ptr[u][0] = rows((((size_t)tw + ox) * (1u << l2) + 7) / 8, th, &st, &mem, bytes);
+    c.tex_ptr[u][0] = rows((((size_t)tw + ox) * (1u << l2) + 7) / 8, th + oy, &st, &mem, bytes, ti);
     for (int x = tw, y = th; ; n++) {
         wr(VG_REG_TEX(u, VG_TEX_LV(n - 1, 1)), (uint32_t)st); wr(VG_REG_TEX(u, VG_TEX_LV(n - 1, 2)), (uint32_t)x); wr(VG_REG_TEX(u, VG_TEX_LV(n - 1, 3)), (uint32_t)y);
         c.tex_ptr[u][n - 1] = c.tex_ptr[u][0];
-        if (q != 2 || (x == 1 && y == 1) || n == VG_MAX_MIP) break;
+        if (q != 2 || (x == 1 && y == 1) || n == VG_MAX_MIP || (pick(4) == 0 && reach < 8 << (n - 1))) break;   /* not too few levels: the filter would read thousands of texels per pixel */
         x = (x + 1) / 2; y = (y + 1) / 2;
     }
     wr(VG_REG_TEX(u, VG_TEX_LEVELS), (uint32_t)n);
@@ -130,7 +144,7 @@ int main(int argc, char **argv)
     long n = argc > 1 ? atol(argv[1]) : 1000;
     if (argc > 2) for (long i = 0, k = atol(argv[2]) * 97 + 1; i < k; i++) S = S * 6364136223846793005ull + 1442695040888963407ull;
     void *smem = 0, *mmem = 0, *tmem[2] = { 0, 0 };
-    int w = 0, h = 0, ns = 1, alias = getenv("VG_SIM_ALIAS") && atoi(getenv("VG_SIM_ALIAS"));
+    int w = 0, h = 0, ns = 1, lay = 0, alias = getenv("VG_SIM_ALIAS") && atoi(getenv("VG_SIM_ALIAS"));
     c.cx0 = c.cy0 = INT32_MAX;
     for (long i = 0; i < n; i++) {
         uint32_t b, s;
@@ -140,25 +154,29 @@ int main(int argc, char **argv)
             int l2 = format(&b, &s, 1);
             if (ns == 32) { w = 1 + w / 4; h = 1 + h / 2; }
             free(smem);
-            c.surf = rows(((size_t)w * ns * (1u << l2) + 7) / 8, h, &c.surf_stride, &smem, l2 > 3 ? 1 << (l2 - 3) : 1);
+            lay = pick(3) ? 0 : pick(8);                            /* VG_LAYOUT_*; the mask's is chosen with it */
+            c.surf = rows(((size_t)w * ns * (1u << l2) + 7) / 8, h, &c.surf_stride, &smem, l2 > 3 ? 1 << (l2 - 3) : 1, lay & VG_LAYOUT_SURF);
             wr(VG_REG_SURF_WIDTH, (uint32_t)w); wr(VG_REG_SURF_HEIGHT, (uint32_t)h); wr(VG_REG_SURF_SAMPLES, (uint32_t)ns);
             wr(VG_REG_SURF_PIXBITS, b); wr(VG_REG_SURF_PIXSHIFT, s); wr(VG_REG_SURF_STRIDE, (uint32_t)c.surf_stride);
-            free(c.cov); c.cov = calloc((size_t)w * h, 4);
+            free(c.cov); c.cov = aligned(lay & VG_LAYOUT_COV ? VG_TILED_SIZE(VG_TILED_STRIDE(w * 4), h) : (size_t)w * h * 4);
             c.mask = 0;
         }
         wr(VG_REG_AA_SAMPLES, (uint32_t)pick(3)); wr(VG_REG_FILL_RULE, rnd() & 1); wr(VG_REG_BLEND_MODE, (uint32_t)(pick(3) ? pick(10) : pick(2)));
-        wr(VG_REG_SCISSOR_EN, pick(4) == 0); wr(VG_REG_SCISSOR_COUNT, (uint32_t)pick(33));
+        int few = pick(2);                              /* few and small rectangles: the area to draw to is small too */
+        wr(VG_REG_SCISSOR_EN, pick(3) == 0); wr(VG_REG_SCISSOR_COUNT, (uint32_t)pick(few ? 4 : 33));
         for (int k = 0; k < 32; k++) {
             wr(VG_REG_SCISSOR_RECT(k, 0), (uint32_t)(pick(w + 20) - 10)); wr(VG_REG_SCISSOR_RECT(k, 1), (uint32_t)(pick(h + 20) - 10));
-            wr(VG_REG_SCISSOR_RECT(k, 2), (uint32_t)(pick(w) - 1)); wr(VG_REG_SCISSOR_RECT(k, 3), (uint32_t)(pick(h) - 1));
+            wr(VG_REG_SCISSOR_RECT(k, 2), (uint32_t)(pick(few && w > 12 ? 12 : w) - 1)); wr(VG_REG_SCISSOR_RECT(k, 3), (uint32_t)(pick(few && h > 12 ? 12 : h) - 1));
         }
         if (pick(4) == 0 || !c.mask) {
             static const int mb[] = { 1, 4, 8 };
             int m = mb[pick(3)];
             free(mmem);
+            lay = (lay & ~VG_LAYOUT_MASK) | (pick(3) ? 0 : VG_LAYOUT_MASK);
             wr(VG_REG_MASK_BITS, (uint32_t)m);
-            c.mask = rows((size_t)(w * (ns > 1 ? ns : m) + 7) / 8, h, &c.mask_stride, &mmem, 4);
+            c.mask = rows((size_t)(w * (ns > 1 ? ns : m) + 7) / 8, h, &c.mask_stride, &mmem, 4, lay & VG_LAYOUT_MASK);
         }
+        wr(VG_REG_SURF_LAYOUT, (uint32_t)lay);
         wr(VG_REG_MASK_EN, pick(3) == 0);
         wr(VG_REG_COLOR_XFORM_EN, pick(4) == 0);
         for (int k = 0; k < 8; k++) wf(VG_REG_COLOR_XFORM_0 + 4 * (uint32_t)k, k < 4 ? (pick(4) ? uni(-1, 2) : uni(-127, 127)) : uni(-1, 1));
@@ -169,7 +187,7 @@ int main(int argc, char **argv)
         int paint = pick(2) ? 0 : pick(4);
         wr(VG_REG_GRAD_TYPE, (uint32_t)paint); wr(VG_REG_GRAD_SPREAD, (uint32_t)pick(3));
         if (paint == VG_GRAD_LINEAR || paint == VG_GRAD_RADIAL) {
-            float a = uni(-3.2f, 3.2f), k = expf(uni(-1.5f, 2)) / (float)w;
+            float a = uni(-3.2f, 3.2f), k = expf(pick(6) ? uni(-1.5f, 2) : uni(2, 7)) / (float)w;   /* now and then a tiny circle */
             wf(VG_REG_GRAD_GX, cosf(a) * k); wf(VG_REG_GRAD_GY, sinf(a) * k); wf(VG_REG_GRAD_G0, uni(-0.7f, 0.7f));
             wf(VG_REG_GRAD_GHX, -sinf(a) * k); wf(VG_REG_GRAD_GHY, cosf(a) * k); wf(VG_REG_GRAD_GH0, uni(-0.7f, 0.7f));
             wf(VG_REG_GRAD_RHO, pick(5) ? k : 0);

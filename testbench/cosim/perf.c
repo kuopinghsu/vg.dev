@@ -3,7 +3,8 @@
  *
  *   perf [FIRST [COUNT]]         (which jobs; default all)
  *
- * One rectangle of 256x192 pixels per job, RGBA8888 surface unless noted.  Counters come
+ * One rectangle of 256x192 pixels per job, RGBA8888 surface unless noted, then small operations on that surface; perf_big (-DPERF_BIG): 1920x128
+ * pixels and an image of 1024x1024, for pictures with rows as long as on a screen.  Counters come
  * from the PERF registers.  Environment: see vg_sim.cpp (VG_SIM_NOCACHE, VG_SIM_LATENCY).
  */
 #include "vg_core.h"
@@ -12,11 +13,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef PERF_BIG
+enum { W = 1920, H = 128, TW = 1024, TH = 1024 };
+#define ALIGN _Alignas(64)                        /* rows begin with a memory line, like tiles */
+#else
 enum { W = 256, H = 192, TW = 256, TH = 256 };
+#define ALIGN
+#endif
 uint64_t vg_sim_tex_bytes(void);                  /* read by the texture unit so far, vg_sim.cpp */
 static vg_core_t c;
-static uint32_t surf[W * H * 4], tex[TW * TH * 2], path_buf[16];
-static uint8_t mask[W * H];
+static ALIGN uint32_t surf[W * H * 4], tex[TW * TH * 2], path_buf[16];
+static ALIGN uint8_t mask[W * H];
 static void wr(uint32_t a, uint32_t v) { c.rf[a / 4] = v; }
 static void wf(uint32_t a, float f) { uint32_t u; memcpy(&u, &f, 4); wr(a, u); }
 
@@ -103,6 +110,35 @@ int main(int argc, char **argv)
         if (hit + miss) printf("  hits %6.2f %%  %6.1f texture bytes/pixel", 100.0 * hit / (hit + miss), (double)tb / (W * H));
         printf("\n");
         fflush(stdout);
+    }
+    /* operations that the scissor limits: their time must depend on its size, not on the surface */
+    static const struct { const char *name; int clear, size; } small[] = {
+        { "clear, whole surface", 1, 0 }, { "clear, 16x16 pixels", 1, 16 }, { "clear, 1x1 pixel", 1, 1 }, { "whole surface, scissor 16x16", 0, 16 },
+    };
+    for (int i = n; i < n + (int)(sizeof small / sizeof small[0]) && i < first + count; i++) {
+        if (i < first) continue;
+        int s = small[i - n].size;
+        wr(VG_REG_SURF_WIDTH, W); wr(VG_REG_SURF_HEIGHT, H); wr(VG_REG_SURF_SAMPLES, 1); c.surf = (uint8_t *)surf; c.surf_stride = W * 4;
+        wr(VG_REG_SURF_PIXBITS, VG_PIXBITS(8, 8, 8, 8, 0, 5, VG_PIX_SRGB)); wr(VG_REG_SURF_PIXSHIFT, VG_PIXSHIFT(24, 16, 8, 0));
+        wr(VG_REG_BLEND_MODE, VG_REG_BLEND_SRC); wr(VG_REG_AA_SAMPLES, VG_AA_NONE); wr(VG_REG_GRAD_TYPE, 0); wr(VG_REG_IMAGE_EN, 0); wr(VG_REG_MASK_EN, 0);
+        wf(VG_REG_FILL_COLOR_R_F, 0.5f); wf(VG_REG_FILL_COLOR_G_F, 0.5f); wf(VG_REG_FILL_COLOR_B_F, 0.5f); wf(VG_REG_FILL_COLOR_A_F, 1);
+        wr(VG_REG_SCISSOR_EN, s != 0); wr(VG_REG_SCISSOR_COUNT, 1);
+        wr(VG_REG_SCISSOR_RECT(0, 0), W / 2 + 8); wr(VG_REG_SCISSOR_RECT(0, 1), H / 2 + 4); wr(VG_REG_SCISSOR_RECT(0, 2), (uint32_t)s); wr(VG_REG_SCISSOR_RECT(0, 3), (uint32_t)s);
+        if (!small[i - n].clear) {
+            const float r[4] = { 0, 0, W, H };
+            int k = 0;
+            path_buf[k++] = VG_PATH_CMD_MOVE_TO; memcpy(&path_buf[k++], &r[0], 4); memcpy(&path_buf[k++], &r[1], 4);
+            path_buf[k++] = VG_PATH_CMD_HLINE_TO; memcpy(&path_buf[k++], &r[2], 4);
+            path_buf[k++] = VG_PATH_CMD_VLINE_TO; memcpy(&path_buf[k++], &r[3], 4);
+            path_buf[k++] = VG_PATH_CMD_HLINE_TO; memcpy(&path_buf[k++], &r[0], 4);
+            path_buf[k++] = VG_PATH_CMD_CLOSE_PATH;
+            wf(VG_REG_MATRIX_SX, 1); wf(VG_REG_MATRIX_SY, 1); wf(VG_REG_PATH_SCALE, 1);
+            c.path = (const uint8_t *)path_buf; c.path_size = (uint32_t)k * 4;
+        }
+        wr(VG_REG_PERF_CYCLES, 0);
+        if (small[i - n].clear) vgc_clear(&c);
+        else vgc_draw(&c);
+        printf("%-34s %9u clocks\n", small[i - n].name, c.rf[VG_REG_PERF_CYCLES / 4]);
     }
     return 0;
 }

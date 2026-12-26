@@ -57,4 +57,4 @@ clean:
 # CTS compliance test generators (RI + cmodel)
 # ---------------------------------------------------------------------------
 cts: ri
-	$(MAKE) -C cts BUILD=$(BUILD) RI_LIB=$(BUILD)/ri/libOpenVG.a
+	$(MAKE) -C scripts BUILD=$(BUILD) RI_LIB=$(BUILD)/ri/libOpenVG.a

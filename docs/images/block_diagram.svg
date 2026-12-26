@@ -1,120 +1,178 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 684 420" width="684" height="420" role="img">
-  <title>Block diagram of vg_top</title>
-  <rect x="70" y="14" width="600" height="396" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
-  <text x="80" y="30" font-family="sans-serif" font-size="11" text-anchor="start" font-weight="bold" fill="#1c1c1c">vg_top</text>
-  <rect x="84" y="40" width="572" height="262" fill="#f3f3f3" stroke="#33506f" stroke-width="1"/>
-  <text x="94" y="56" font-family="sans-serif" font-size="11" text-anchor="start" font-weight="bold" fill="#1c1c1c">vg_core</text>
-  <rect x="100" y="68" width="96" height="38" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="148.0" y="85.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_regs</text>
-  <text x="148.0" y="98.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">registers</text>
-  <rect x="236" y="68" width="110" height="38" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="291.0" y="85.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">control</text>
-  <text x="291.0" y="98.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">state machine, set-up</text>
-  <rect x="100" y="130" width="96" height="38" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="148.0" y="147.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_fe</text>
-  <text x="148.0" y="160.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">path to edges</text>
-  <rect x="220" y="130" width="96" height="38" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="268.0" y="147.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_tiler</text>
-  <text x="268.0" y="160.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">edge store, tiles</text>
-  <rect x="340" y="130" width="96" height="38" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="388.0" y="147.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_raster</text>
-  <text x="388.0" y="160.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">winding, coverage</text>
-  <rect x="340" y="186" width="96" height="38" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="388.0" y="203.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_resolve</text>
-  <text x="388.0" y="216.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">coverage buffer</text>
-  <rect x="468" y="68" width="80" height="30" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="508.0" y="87.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">dispatch</text>
-  <rect x="468" y="106" width="80" height="30" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="508.0" y="125.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">mask</text>
-  <rect x="468" y="144" width="80" height="30" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="508.0" y="163.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">shade</text>
-  <rect x="468" y="182" width="80" height="30" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="508.0" y="201.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">split</text>
-  <rect x="568" y="68" width="76" height="28" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="606.0" y="86.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_grad</text>
-  <rect x="568" y="106" width="76" height="28" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="606.0" y="124.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_ramp</text>
-  <rect x="568" y="144" width="76" height="28" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="606.0" y="162.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_tex</text>
-  <rect x="568" y="182" width="76" height="28" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="606.0" y="200.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_ewa</text>
-  <text x="508" y="62" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">vg_pixel</text>
-  <rect x="568" y="220" width="76" height="32" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="606.0" y="234.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_rop</text>
-  <text x="606.0" y="247.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">blend, lines</text>
-  <rect x="100" y="262" width="544" height="28" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="372.0" y="274.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_axi: arbitration and FIFOs</text>
-  <text x="372.0" y="287.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">also reads memory for mask and vg_tex</text>
-  <rect x="84" y="316" width="96" height="38" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="132.0" y="333.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_rst_sync</text>
-  <text x="132.0" y="346.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">reset</text>
-  <rect x="196" y="316" width="460" height="38" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
-  <text x="426.0" y="333.0" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">vg_sram</text>
-  <text x="426.0" y="346.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">one instance for every memory</text>
-  <polyline points="196,87 236,87" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="236,87 230.6,89.6 230.6,84.4" fill="#33506f"/>
-  <polyline points="148,106 148,130" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="148,130 145.4,124.6 150.6,124.6" fill="#33506f"/>
-  <polyline points="196,149 220,149" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="220,149 214.6,151.6 214.6,146.4" fill="#33506f"/>
-  <polyline points="316,149 340,149" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="340,149 334.6,151.6 334.6,146.4" fill="#33506f"/>
-  <polyline points="436,149 452,149 452,83 468,83" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="468,83 462.6,85.6 462.6,80.4" fill="#33506f"/>
-  <polyline points="436,205 452,205 452,90 468,90" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="468,90 462.6,92.6 462.6,87.4" fill="#33506f"/>
-  <polyline points="508,98 508,106" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="508,106 505.4,100.6 510.6,100.6" fill="#33506f"/>
-  <polyline points="508,136 508,144" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="508,144 505.4,138.6 510.6,138.6" fill="#33506f"/>
-  <polyline points="508,174 508,182" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="508,182 505.4,176.6 510.6,176.6" fill="#33506f"/>
-  <polyline points="548,159 558,159 558,158 568,158" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="568,158 562.6,160.6 562.6,155.4" fill="#33506f"/>
-  <polygon points="548,159 553.4,156.4 553.4,161.6" fill="#33506f"/>
-  <polyline points="548,150 554,150 554,82 568,82" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="568,82 562.6,84.6 562.6,79.4" fill="#33506f"/>
-  <polyline points="606,96 606,106" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="606,106 603.4,100.6 608.6,100.6" fill="#33506f"/>
-  <polyline points="606,172 606,182" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="606,182 603.4,176.6 608.6,176.6" fill="#33506f"/>
-  <polygon points="606,172 608.6,177.4 603.4,177.4" fill="#33506f"/>
-  <polyline points="508,212 508,236 568,236" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="568,236 562.6,238.6 562.6,233.4" fill="#33506f"/>
-  <polyline points="130,168 130,262" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="130,262 127.4,256.6 132.6,256.6" fill="#33506f"/>
-  <polygon points="130,168 132.6,173.4 127.4,173.4" fill="#33506f"/>
-  <polyline points="268,168 268,262" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="268,262 265.4,256.6 270.6,256.6" fill="#33506f"/>
-  <polygon points="268,168 270.6,173.4 265.4,173.4" fill="#33506f"/>
-  <polyline points="388,224 388,262" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="388,262 385.4,256.6 390.6,256.6" fill="#33506f"/>
-  <polygon points="388,224 390.6,229.4 385.4,229.4" fill="#33506f"/>
-  <polyline points="606,252 606,262" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="606,262 603.4,256.6 608.6,256.6" fill="#33506f"/>
-  <polygon points="606,252 608.6,257.4 603.4,257.4" fill="#33506f"/>
-  <polyline points="426,302 426,316" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="426,316 423.4,310.6 428.6,310.6" fill="#33506f"/>
-  <polygon points="426,302 428.6,307.4 423.4,307.4" fill="#33506f"/>
-  <polyline points="132,316 132,302" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="132,302 134.6,307.4 129.4,307.4" fill="#33506f"/>
-  <text x="142" y="312" font-family="sans-serif" font-size="8" text-anchor="start" fill="#1c1c1c">core reset</text>
-  <polyline points="8,87 100,87" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="100,87 94.6,89.6 94.6,84.4" fill="#33506f"/>
-  <polygon points="8,87 13.4,84.4 13.4,89.6" fill="#33506f"/>
-  <text x="6" y="80" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">AXI4-Lite</text>
-  <polyline points="8,276 100,276" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="100,276 94.6,278.6 94.6,273.4" fill="#33506f"/>
-  <polygon points="8,276 13.4,273.4 13.4,278.6" fill="#33506f"/>
-  <text x="6" y="269" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">AXI4, 128 bits</text>
-  <polyline points="100,98 8,98" fill="none" stroke="#33506f" stroke-width="1.2"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 712 612" width="712" height="612" role="img">
+  <title>Block diagram of vg_top: control with command lists, front end, back end</title>
+  <rect x="0" y="0" width="712" height="612" fill="#ffffff"/>
+  <rect x="70" y="10" width="634" height="592" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="80" y="26" font-family="sans-serif" font-size="11" text-anchor="start" font-weight="bold" fill="#1c1c1c">vg_top</text>
+  <rect x="84" y="34" width="608" height="476" fill="#f7f7f7" stroke="#33506f" stroke-width="1"/>
+  <text x="94" y="50" font-family="sans-serif" font-size="11" text-anchor="start" font-weight="bold" fill="#1c1c1c">vg_core</text>
+  <rect x="94" y="58" width="550" height="148" fill="#e8eef7" stroke="#33506f" stroke-width="1"/>
+  <text x="102" y="72" font-family="sans-serif" font-size="11" text-anchor="start" font-weight="bold" fill="#1c1c1c">Control</text>
+  <rect x="104" y="80" width="134" height="54" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="171.0" y="100.0" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_regs</text>
+  <text x="171.0" y="112.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">registers, float to fixed</text>
+  <text x="171.0" y="123.0" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">interrupt</text>
+  <rect x="494" y="80" width="140" height="34" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="564.0" y="95.5" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_list</text>
+  <text x="564.0" y="107.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">reads command lists</text>
+  <rect x="312" y="104" width="128" height="34" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="376.0" y="119.5" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_ctl</text>
+  <text x="376.0" y="131.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">order, start, end, errors</text>
+  <rect x="104" y="156" width="530" height="42" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="369" y="169" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_ctx: copies of the registers for the operations in work</text>
+  <rect x="108" y="175" width="88" height="19" fill="#ffffff" stroke="#33506f" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="152.0" y="188" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">for vg_fe</text>
+  <rect x="208" y="175" width="96" height="19" fill="#ffffff" stroke="#33506f" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="256.0" y="188" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">for each tiler</text>
+  <rect x="336" y="175" width="294" height="19" fill="#ffffff" stroke="#33506f" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="483.0" y="188" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">for the back end</text>
+  <polyline points="494,90 238,90" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="238,90 243.4,87.4 243.4,92.6" fill="#33506f"/>
+  <text x="366" y="86" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">register writes from the list</text>
+  <polyline points="238,116 312,116" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="312,116 306.6,113.4 306.6,118.6" fill="#33506f"/>
+  <text x="275" y="112" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">start</text>
+  <polyline points="312,129 238,129" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="238,129 243.4,126.4 243.4,131.6" fill="#33506f"/>
+  <text x="275" y="141" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">registers free</text>
+  <polyline points="171,134 171,156" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="171,156 168.4,150.6 173.6,150.6" fill="#33506f"/>
+  <text x="177" y="149" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">values</text>
+  <polyline points="376,138 376,156" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="376,156 373.4,150.6 378.6,150.6" fill="#33506f"/>
+  <text x="382" y="151" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">copy</text>
+  <rect x="94" y="222" width="220" height="224" fill="#fbeed6" stroke="#33506f" stroke-width="1"/>
+  <text x="102" y="237" font-family="sans-serif" font-size="11" text-anchor="start" font-weight="bold" fill="#1c1c1c">Front end</text>
+  <text x="102" y="249" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">reads the next path</text>
+  <rect x="104" y="268" width="92" height="46" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="150.0" y="289.5" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_fe</text>
+  <text x="150.0" y="301.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">path to edges</text>
+  <rect x="208" y="268" width="96" height="130" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="256" y="283" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_tiler (2x)</text>
+  <text x="256" y="295" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">edge store, tiles</text>
+  <rect x="214" y="302" width="84" height="30" fill="#ffffff" stroke="#33506f" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="256" y="314.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">one takes the</text>
+  <text x="256" y="325.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">edges of vg_fe</text>
+  <rect x="214" y="338" width="84" height="30" fill="#ffffff" stroke="#33506f" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="256" y="350.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">the other feeds</text>
+  <text x="256" y="361.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">the back end</text>
+  <text x="256" y="383" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">they take turns</text>
+  <polyline points="188,194 188,268" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="188,268 185.4,262.6 190.6,262.6" fill="#33506f"/>
+  <polyline points="256,194 256,268" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="256,268 253.4,262.6 258.6,262.6" fill="#33506f"/>
+  <polyline points="196,306 202,306 202,317 214,317" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="214,317 208.6,314.4 208.6,319.6" fill="#33506f"/>
+  <rect x="326" y="222" width="318" height="224" fill="#dff0e3" stroke="#33506f" stroke-width="1"/>
+  <text x="334" y="237" font-family="sans-serif" font-size="11" text-anchor="start" font-weight="bold" fill="#1c1c1c">Back end</text>
+  <text x="334" y="249" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">draws the operation before</text>
+  <rect x="336" y="268" width="88" height="46" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="380.0" y="289.5" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_raster</text>
+  <text x="380.0" y="301.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">winding, coverage</text>
+  <rect x="336" y="338" width="88" height="46" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="380.0" y="359.5" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_resolve</text>
+  <text x="380.0" y="371.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">coverage buffer</text>
+  <text x="484" y="262" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">vg_pixel</text>
+  <rect x="448" y="268" width="72" height="24" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="484.0" y="284.0" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">dispatch</text>
+  <rect x="448" y="302" width="72" height="24" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="484.0" y="318.0" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">mask</text>
+  <rect x="448" y="336" width="72" height="30" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="484.0" y="355.0" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">shade</text>
+  <rect x="448" y="376" width="72" height="24" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="484.0" y="392.0" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">split</text>
+  <rect x="546" y="238" width="82" height="24" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="587.0" y="254.0" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_grad</text>
+  <rect x="546" y="274" width="82" height="24" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="587.0" y="290.0" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_ramp</text>
+  <rect x="546" y="334" width="82" height="24" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="587.0" y="350.0" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_tex</text>
+  <rect x="546" y="370" width="82" height="24" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="587.0" y="386.0" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_ewa</text>
+  <rect x="546" y="408" width="82" height="32" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="587.0" y="422.5" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_rop</text>
+  <text x="587.0" y="434.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">blend, lines</text>
+  <polyline points="432,194 432,222" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="432,222 429.4,216.6 434.6,216.6" fill="#33506f"/>
+  <polyline points="298,353 320,353 320,291 336,291" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="336,291 330.6,288.4 330.6,293.6" fill="#33506f"/>
+  <polyline points="424,278 448,278" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="448,278 442.6,275.4 442.6,280.6" fill="#33506f"/>
+  <polyline points="424,361 431,361 431,286 448,286" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="448,286 442.6,283.4 442.6,288.6" fill="#33506f"/>
+  <polyline points="484,292 484,302" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="484,302 481.4,296.6 486.6,296.6" fill="#33506f"/>
+  <polyline points="484,326 484,336" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="484,336 481.4,330.6 486.6,330.6" fill="#33506f"/>
+  <polyline points="484,366 484,376" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="484,376 481.4,370.6 486.6,370.6" fill="#33506f"/>
+  <polyline points="520,341 529,341 529,250 546,250" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="546,250 540.6,247.4 540.6,252.6" fill="#33506f"/>
+  <polyline points="587,262 587,274" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="587,274 584.4,268.6 589.6,268.6" fill="#33506f"/>
+  <polyline points="546,286 536,286 536,347 520,347" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="520,347 525.4,344.4 525.4,349.6" fill="#33506f"/>
+  <polyline points="520,354 546,354" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="546,354 540.6,351.4 540.6,356.6" fill="#33506f"/>
+  <polygon points="520,354 525.4,351.4 525.4,356.6" fill="#33506f"/>
+  <polyline points="587,358 587,370" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="587,370 584.4,364.6 589.6,364.6" fill="#33506f"/>
+  <polygon points="587,358 584.4,363.4 589.6,363.4" fill="#33506f"/>
+  <polyline points="484,400 484,424 546,424" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="546,424 540.6,421.4 540.6,426.6" fill="#33506f"/>
+  <rect x="94" y="466" width="588" height="34" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="388.0" y="487.0" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_axi: arbitration and FIFOs, one AXI4 master</text>
+  <polyline points="150,466 150,314" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="150,314 147.4,319.4 152.6,319.4" fill="#33506f"/>
+  <text x="154" y="459" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">path</text>
+  <polyline points="256,466 256,398" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="256,398 253.4,403.4 258.6,403.4" fill="#33506f"/>
+  <polygon points="256,466 253.4,460.6 258.6,460.6" fill="#33506f"/>
+  <text x="260" y="459" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">edges</text>
+  <polyline points="380,466 380,384" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="380,384 377.4,389.4 382.6,389.4" fill="#33506f"/>
+  <polygon points="380,466 377.4,460.6 382.6,460.6" fill="#33506f"/>
+  <text x="384" y="459" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">coverage</text>
+  <polyline points="587,466 587,440" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="587,440 584.4,445.4 589.6,445.4" fill="#33506f"/>
+  <polygon points="587,466 584.4,460.6 589.6,460.6" fill="#33506f"/>
+  <text x="591" y="459" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">surface</text>
+  <polyline points="439,466 439,314 448,314" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="448,314 442.6,311.4 442.6,316.6" fill="#33506f"/>
+  <text x="443" y="459" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">mask</text>
+  <polyline points="635,466 635,346 628,346" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="628,346 633.4,343.4 633.4,348.6" fill="#33506f"/>
+  <text x="639" y="459" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">texels</text>
+  <polyline points="670,466 670,97 634,97" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="634,97 639.4,94.4 639.4,99.6" fill="#33506f"/>
+  <text x="664" y="330" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c" transform="rotate(-90 664 330)">command list from memory</text>
+  <rect x="84" y="526" width="100" height="36" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="134.0" y="542.5" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_rst_sync</text>
+  <text x="134.0" y="554.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">reset</text>
+  <rect x="200" y="526" width="492" height="36" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="446.0" y="542.5" font-family="sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#1c1c1c">vg_sram</text>
+  <text x="446.0" y="554.5" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">one instance for every memory</text>
+  <polyline points="439,510 439,526" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="439,526 436.4,520.6 441.6,520.6" fill="#33506f"/>
+  <polygon points="439,510 436.4,515.4 441.6,515.4" fill="#33506f"/>
+  <polyline points="134,526 134,510" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="134,510 131.4,515.4 136.6,515.4" fill="#33506f"/>
+  <text x="140" y="521" font-family="sans-serif" font-size="8" text-anchor="start" fill="#1c1c1c">core reset</text>
+  <polyline points="8,98 104,98" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="104,98 98.6,95.4 98.6,100.6" fill="#33506f"/>
   <polygon points="8,98 13.4,95.4 13.4,100.6" fill="#33506f"/>
-  <text x="6" y="110" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">irq</text>
-  <polyline points="8,335 84,335" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="84,335 78.6,337.6 78.6,332.4" fill="#33506f"/>
-  <text x="6" y="328" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">rst_n</text>
-  <polyline points="8,380 70,380" fill="none" stroke="#33506f" stroke-width="1.2"/>
-  <polygon points="70,380 64.6,382.6 64.6,377.4" fill="#33506f"/>
-  <text x="6" y="373" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">clk</text>
-  <text x="84" y="384" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">clk drives every flip-flop and SRAM (rising edge)</text>
+  <text x="6" y="92" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">AXI4-Lite</text>
+  <polyline points="104,120 8,120" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="8,120 13.4,117.4 13.4,122.6" fill="#33506f"/>
+  <text x="6" y="132" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">irq</text>
+  <polyline points="8,483 94,483" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="94,483 88.6,480.4 88.6,485.6" fill="#33506f"/>
+  <polygon points="8,483 13.4,480.4 13.4,485.6" fill="#33506f"/>
+  <text x="6" y="477" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">AXI4, 128 bits</text>
+  <polyline points="8,544 84,544" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="84,544 78.6,541.4 78.6,546.6" fill="#33506f"/>
+  <text x="6" y="538" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">rst_n</text>
+  <polyline points="8,584 70,584" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="70,584 64.6,581.4 64.6,586.6" fill="#33506f"/>
+  <text x="6" y="578" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">clk</text>
+  <text x="84" y="587" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">clk drives every flip-flop and SRAM (rising edge)</text>
 </svg>

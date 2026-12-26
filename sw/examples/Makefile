@@ -10,6 +10,7 @@
 # Targets:
 #   make all   – build all binaries
 #   make run   – build + run + compare
+#   make freetype – text from a font file through the FreeType adapter (not part of all: needs FreeType)
 #   make clean – remove $(BUILD)
 
 ROOT    := $(abspath ../..)
@@ -59,7 +60,7 @@ $(foreach t,$(TESTS_GENERIC),$(eval $(call CM_RULE,$(t))))
 # ---------------------------------------------------------------------------
 # Top-level targets
 # ---------------------------------------------------------------------------
-.PHONY: all run clean
+.PHONY: all run clean freetype
 
 all: $(TESTS:%=$(BUILD)/%/test_ri) $(TESTS:%=$(BUILD)/%/test_cmodel)
 
@@ -102,3 +103,26 @@ $(BUILD)/07_tiger/test_cmodel: $(SRCDIR)07_tiger/test_cmodel.c \
                                 $(SRCDIR)cmodel_helper.h $(TIGER_SRC) $(CM_SRC)
 	@mkdir -p $(BUILD)/07_tiger
 	gcc $(CM_CFLAGS) -o $@ $(CM_SRC) $(TIGER_SRC) $< -lm
+
+# ---------------------------------------------------------------------------
+# freetype: the FreeType adapter of the driver.  Compared with FreeType's own bitmaps, not with the RI
+# ---------------------------------------------------------------------------
+include $(SRCDIR)freetype/freetype.mk
+FT_DIR := $(BUILD)/freetype
+FT_SRC := $(ROOT)/sw/driver/vg_ft.c $(ROOT)/sw/driver/vg_ft_render.c $(ROOT)/sw/driver/vg_drv.c
+FT_DEP := $(FT_SRC) $(wildcard $(ROOT)/sw/driver/*.h) $(SRCDIR)freetype/freetype.mk
+
+$(FT_DIR)/freetype: $(SRCDIR)freetype/main.c $(CM_SRC) $(FT_DEP)
+	$(FT_CHECK)
+	@mkdir -p $(FT_DIR)
+	gcc $(CM_CFLAGS) $(FT_CFLAGS) -o $@ $< $(FT_SRC) $(CM_SRC) $(FT_LIBS) -lm
+
+$(FT_DIR)/test_adapter: $(SRCDIR)freetype/test_adapter.c $(FT_DEP)
+	$(FT_CHECK)
+	@mkdir -p $(FT_DIR)
+	gcc $(CM_CFLAGS) $(FT_CFLAGS) -o $@ $< $(FT_SRC) $(FT_LIBS) -lm
+
+freetype: $(FT_DIR)/freetype $(FT_DIR)/test_adapter
+	$(FT_CHECK)
+	$(FT_DIR)/test_adapter "$(FONT)"
+	$(FT_DIR)/freetype "$(FONT)" $(FT_DIR)/cmodel.ppm

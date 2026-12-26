@@ -41,11 +41,11 @@ caption:
 footer:
   recto:
     left:
-      content: 'OpenVG 1.1 Accelerator Core: Datasheet, {revnumber}'
+      content: 'Tessara-VG: Datasheet, {revnumber}'
     right:
       content: '{page-number}'
   verso:
     left:
-      content: 'OpenVG 1.1 Accelerator Core: Datasheet, {revnumber}'
+      content: 'Tessara-VG: Datasheet, {revnumber}'
     right:
       content: '{page-number}'

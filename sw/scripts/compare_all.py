@@ -2,7 +2,8 @@
 """Compare two CTS answer trees (reference implementation and cmodel).
 
 With --report, every answer is scored by the Khronos report tool against the
-rating tables of the CTS, taking the first tree as the reference pictures.
+rating tables of the CTS, taking the first tree as the reference pictures, or
+with --official those that Khronos publishes with the CTS.
 That verdict is the result: the CTS allows small differences from the
 reference, so equal bytes are not required.  Byte-identical files are counted
 next to it.
@@ -21,9 +22,9 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-CTS = Path(__file__).resolve().parent
+CTS = Path(__file__).resolve().parent.parent / "OpenVG-CTS/1.1_CTS"
 RATINGS = CTS / "report/make/bin/ratingtables"
-KHRONOS_REF = CTS / "data/reference"        # answers of the non-picture tests
+KHRONOS_REF = CTS / "data/reference"        # official answers: pictures, and .dat files of the other tests
 SURFACES = ("sRGB_NONPRE", "lRGB_NONPRE", "sRGB_PRE", "lRGB_PRE")
 JOBS = min(8, os.cpu_count() or 1)
 
@@ -53,7 +54,7 @@ def read_configs(info: Path) -> dict[int, list[int]]:
     return {r[0]: r for r in rows}
 
 
-def link_references(ref: Path, cfg: list[int], dest: Path) -> None:
+def link_references(ref: Path, cfg: list[int], dest: Path, official: bool) -> None:
     """Lay out the reference answers of one config as the report tool expects them."""
     key = "".join(map(str, cfg[2:7])) + str(cfg[8])
     for surface in SURFACES:
@@ -62,6 +63,8 @@ def link_references(ref: Path, cfg: list[int], dest: Path) -> None:
         have = set()
         known = KHRONOS_REF / key / surface
         for name in os.listdir(known) if known.is_dir() else ():
+            if not official and not name.endswith(".dat"):
+                continue
             os.symlink(known / name, out / name)
             have.add(name)
         answers = ref / str(cfg[0]) / surface
@@ -74,11 +77,12 @@ def link_references(ref: Path, cfg: list[int], dest: Path) -> None:
                 os.symlink(answers / name, out / target)
 
 
-def score_config(tool: Path, ref: Path, cand: Path, info: Path, cfg: list[int], work: Path) -> dict[str, tuple[bool, str]]:
+def score_config(tool: Path, ref: Path, cand: Path, info: Path, cfg: list[int], work: Path,
+                 official: bool) -> dict[str, tuple[bool, str]]:
     """Run the report tool on one config: {answer without extension: (passed, score text)}."""
     d = work / str(cfg[0])
     (d / "info").mkdir(parents=True)
-    link_references(ref, cfg, d / "reference")
+    link_references(ref, cfg, d / "reference", official)
     os.symlink(cand, d / "answer")
     os.symlink(RATINGS, d / "ratingtables")
     os.symlink(info, d / "info/config.inf")
@@ -102,7 +106,7 @@ def official_scores(args: argparse.Namespace) -> dict[str, tuple[bool, str]]:
     scores: dict[str, tuple[bool, str]] = {}
     with tempfile.TemporaryDirectory(prefix="score_", dir=args.work) as tmp, ThreadPoolExecutor(JOBS) as ex:
         for part in ex.map(lambda c: score_config(args.report, args.reference, args.candidate, args.info,
-                                                  configs[c], Path(tmp)), present):
+                                                  configs[c], Path(tmp), args.official), present):
             scores.update(part)
     return scores
 
@@ -116,6 +120,8 @@ def main() -> int:
     ap.add_argument("--report", type=Path, help="Khronos report tool; score with the CTS limits")
     ap.add_argument("--info", type=Path, help="config.inf written by the generator (with --report)")
     ap.add_argument("--work", type=Path, default=None, help="folder for temporary files")
+    ap.add_argument("--official", action="store_true",
+                    help="with --report: score against the pictures of Khronos, not those of the first tree")
     ap.add_argument("--list", type=Path, help="write the names of files with different bytes here")
     args = ap.parse_args()
     for name in ("reference", "candidate"):
@@ -156,7 +162,8 @@ def main() -> int:
 
     print(f"RI files:       {len(ref)}")
     print(f"cmodel files:   {len(cand)}")
-    print(f"Pass rule:      {'official CTS limits' if args.report else 'identical bytes'}")
+    pictures = "the pictures published by Khronos" if args.official else "the pictures of the RI"
+    print(f"Pass rule:      {f'official CTS limits, against {pictures}' if args.report else 'identical bytes'}")
     print(f"\n{'Group':<6} {'Answers':>8} {'Pass':>7} {'Fail':>7} {'Same bytes':>11} {'RI-only':>8} {'CM-only':>8}")
     print("-" * 61)
     for g, s in [*sorted(stats.items()), ("TOTAL", total)]:

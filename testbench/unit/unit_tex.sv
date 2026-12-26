@@ -11,7 +11,7 @@ module unit_tex import vg_pkg::*; #(parameter int CSW = 4, CWAYS = 4, CLINE = 64
   always_ff @(posedge clk) if (we)
     case (kind)
       0: cfg[un_w].fmt <= fmt_decode(wd[31:0], wd[63:32]);
-      1: begin cfg[un_w].orgx <= wd[31:0]; {cfg[un_w].proj, cfg[un_w].levels, cfg[un_w].quality, cfg[un_w].tiling} <= wd[40:32]; end
+      1: begin cfg[un_w].orgx <= wd[31:0]; {cfg[un_w].orgy, cfg[un_w].tl, cfg[un_w].proj, cfg[un_w].levels, cfg[un_w].quality, cfg[un_w].tiling} <= wd[44:32]; end
       2: m[un_w][idx] <= wd[MF+28:0];
       3: {lvl[un_w][idx].stride, lvl[un_w][idx].addr} <= wd;
       4: begin lvl[un_w][idx].w <= wd[14:0]; lvl[un_w][idx].h <= wd[46:32]; end
@@ -31,7 +31,9 @@ module unit_tex import vg_pkg::*; #(parameter int CSW = 4, CWAYS = 4, CLINE = 64
     vg_sram #(.W(CWAYS * CAW), .D(1 << CSW), .MASK(1'b1)) u_ct (.clk, .we(|ct_we[i]), .wa(ct_wa[i]), .wm, .wd({CWAYS{ct_wd[i]}}), .re(ct_re[i]), .ra(ct_ra[i]), .rd(ct_rd[i]));
     vg_sram #(.W(CDW), .D(1 << CRAW)) u_cd (.clk, .we(cd_we[i]), .wa(cd_wa[i]), .wm('1), .wd(cd_wd), .re(cd_re[i]), .ra(cd_ra[i]), .rd(cd_rd[i]));
   end
-  vg_tex #(.CSW(CSW), .CWAYS(CWAYS), .CLINE(CLINE)) u_t (.*);
+  logic [7:0] bsy;
+  assign busy = |bsy;
+  vg_tex #(.CSW(CSW), .CWAYS(CWAYS), .CLINE(CLINE)) u_t (.busy(bsy), .*);
 `ifdef DBG
   int hc = 0;
   always @(posedge clk) begin

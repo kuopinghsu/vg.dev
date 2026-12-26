@@ -1,7 +1,8 @@
-# sw/cts/Makefile – build the CTS answer-file generators for both RI and cmodel.
+# sw/scripts/Makefile – build the CTS answer-file generators for both RI and cmodel.
+# The tests come unchanged from https://github.com/KhronosGroup/OpenVG-CTS, folder 1.1_CTS, linked as sw/OpenVG-CTS.
 #
 # Usage (invoked by sw/Makefile):
-#   make -C cts BUILD=<root>/build RI_LIB=<root>/build/ri/libOpenVG.a
+#   make -C scripts BUILD=<root>/build RI_LIB=<root>/build/ri/libOpenVG.a
 #
 # Produces:
 #   $(BUILD)/cts/ri/generator      – runs CTS against the RI OpenVG library
@@ -18,7 +19,8 @@ ROOT     := $(abspath ../..)
 BUILD    ?= $(ROOT)/build
 RI_LIB   ?= $(ROOT)/build/ri/libOpenVG.a
 
-CTS_SRC  := $(CURDIR)/generation/source
+CTS      := $(ROOT)/sw/OpenVG-CTS/1.1_CTS
+CTS_SRC  := $(CTS)/generation/source
 NATIVE   := $(CTS_SRC)/adopter/native/native_null.c
 
 RI_INC   := $(ROOT)/sw/ri/ri/include
@@ -46,7 +48,9 @@ CM_SRCS  := $(NATIVE) $(CTS_CORE) \
 # ---- Compiler flags --------------------------------------------------------
 
 CC       := gcc
+# -std: the tests declare functions without their parameters, which C23 no longer allows
 CFLAGS_COMMON := \
+    -std=gnu11 \
     -DTEST_OPTION_VGU=1 \
     -DEGL_STATIC_LIBRARY \
     -I$(CTS_SRC) \
@@ -72,6 +76,10 @@ CM_CFLAGS := $(CFLAGS_COMMON) \
 
 all: ri cmodel
 
+# only runs if the file is not there
+$(NATIVE):
+	@echo "sw/OpenVG-CTS is empty: run 'make cts-setup' first"; exit 2
+
 ri: $(RI_BUILD)/generator
 
 cmodel: $(CM_BUILD)/generator
@@ -86,7 +94,7 @@ $(CM_BUILD)/generator: $(CM_SRCS)
 
 # ---- Khronos report tool (scores answers against the rating tables) --------
 
-REP_SRC   := $(CURDIR)/report/source
+REP_SRC   := $(CTS)/report/source
 REP_SRCS  := $(wildcard $(REP_SRC)/*.c) $(wildcard $(REP_SRC)/util/*.c) $(wildcard $(REP_SRC)/functions/*.c)
 
 .PHONY: scorer
@@ -118,7 +126,7 @@ run-cmodel: $(CM_BUILD)/generator
 compare: run
 	@echo "Comparing RI vs cmodel answer files..."
 	@python3 $(ROOT)/sw/examples/compare.py $(RI_BUILD)/answer $(CM_BUILD)/answer 2>/dev/null || \
-	 python3 $(ROOT)/sw/cts/compare_cts.py $(RI_BUILD)/answer $(CM_BUILD)/answer
+	 python3 $(CURDIR)/compare_cts.py $(RI_BUILD)/answer $(CM_BUILD)/answer
 
 # ---- Clean -----------------------------------------------------------------
 

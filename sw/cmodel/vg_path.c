@@ -10,6 +10,8 @@
 
 #define PI_F       3.141592654f
 #define SEGS       256              /* line segments per curve, as VG_CURVE_SEG */
+#define MERGE_TOL  (1.0f / 1024.0f) /* pixels a merged stroke piece may be off, as VG_CURVE_TOL */
+#define COS_5DEG   0.99619470f      /* body() cuts a piece that turns by more than 5 degrees */
 
 float vgp_input(float f)
 {
@@ -779,6 +781,77 @@ static void set_sides(sv_t *v, float w)
     v->cw = add(v->p, offset(v->t, 1, w));
 }
 
+/* -------------------------------------------------------------------------
+ * Fewer pieces for a stroked curve
+ *
+ * Every piece between two vertices is a shape of its own for the core, with a
+ * fixed cost of some 60 clocks, and SEGS pieces are far more than most curves
+ * need.  So vertices inside a curve are left out where one larger piece draws
+ * the same as the small ones:
+ * - both sides stay within MERGE_TOL pixels,
+ * - the piece turns by at most 5 degrees,
+ * - all the small pieces touch the same pixels.  The core, like the reference,
+ *   evaluates a stroke piece only in the pixels of its bounding box although the
+ *   samples of a pixel reach further.  A piece with a larger box gives the
+ *   pixels next to the stroke more coverage than the reference.
+ * The lengths of the remaining vertices are those of the fine subdivision, so
+ * dashes keep their places.
+ * ------------------------------------------------------------------------- */
+typedef struct { v2 ccw, cw; } sides_t;         /* in surface space */
+
+static int near_line(v2 p, v2 a, v2 b)          /* p is within MERGE_TOL of the line from a to b */
+{
+    v2 d = sub(b, a), e = sub(p, a);
+    float l = dot(d, d);
+    e = sub(e, mul(d, l > 0.f ? clampf(dot(e, d) / l, 0.f, 1.f) : 0.f));
+    return dot(e, e) <= MERGE_TOL * MERGE_TOL;
+}
+
+static void pixel_box(const sides_t *o, float r[4])     /* pixels of the piece from o[0] to o[1] */
+{
+    r[0] = floorf(fmin2(fmin2(o[0].ccw.x, o[0].cw.x), fmin2(o[1].ccw.x, o[1].cw.x)));
+    r[1] = floorf(fmin2(fmin2(o[0].ccw.y, o[0].cw.y), fmin2(o[1].ccw.y, o[1].cw.y)));
+    r[2] = floorf(fmax2(fmax2(o[0].ccw.x, o[0].cw.x), fmax2(o[1].ccw.x, o[1].cw.x)));
+    r[3] = floorf(fmax2(fmax2(o[0].ccw.y, o[0].cw.y), fmax2(o[1].ccw.y, o[1].cw.y)));
+}
+
+static int one_piece(const vtx_t *v, const sides_t *o, int n)   /* can one piece go from vertex 0 to n? */
+{
+    float r[4], q[4];
+    pixel_box(o, r);
+    for (int i = 1; i <= n; i++) {              /* written so that NaN means no */
+        if (!(dot(v[0].t, v[i].t) >= COS_5DEG)) return 0;
+        if (i == n) break;
+        if (!near_line(o[i].ccw, o[0].ccw, o[n].ccw) || !near_line(o[i].cw, o[0].cw, o[n].cw)) return 0;
+        pixel_box(o + i, q);
+        if (!(q[0] == r[0] && q[1] == r[1] && q[2] == r[2] && q[3] == r[3])) return 0;
+    }
+    return 1;
+}
+
+static void merge_pieces(tess_t *t, const float *m, float w)
+{
+    sides_t *o = malloc(sizeof *o * (size_t)(t->n + 1));
+    int n = 0;
+    if (!o) return;                             /* the stroke is right without it */
+    for (int i = 0; i < t->n; i++) {
+        v2 d = offset(t->v[i].t, 0, w);
+        o[i].ccw = xf(m, add(t->v[i].p, d)); o[i].cw = xf(m, sub(t->v[i].p, d));
+    }
+    for (int i = 0; i < t->n;) {
+        const vtx_t *v = &t->v[i];
+        int left = 1, s = 1;                    /* vertices up to the end of the curve; to the next one kept */
+        while (i + left < t->n && v[left].f == 0) left++;
+        if (i + left >= t->n) left = t->n - 1 - i;
+        while (2 * s <= left && one_piece(v, o + i, 2 * s)) s *= 2;
+        for (int k = s / 2; k; k /= 2) if (s + k <= left && one_piece(v, o + i, s + k)) s += k;
+        t->v[n++] = *v;
+        i += s;
+    }
+    t->n = n;
+    free(o);
+}
+
 static float angle_deg(v2 a, v2 b) { return (float)acos(clampf(dot(a, b), -1.0f, 1.0f)) * 180.0f / PI_F; }
 
 static void body(pen_t *k, const sv_t *v0, const sv_t *v1)
@@ -859,6 +932,7 @@ int vgp_stroke_stream(const vgp_path_t *q, const float m[9], const vgp_stroke_t 
 {
     tess_t t;
     if (!tessellate(&t, q)) return 0;
+    merge_pieces(&t, m, k->width);
     pen_t pen = { st, m, k->width, 1 };
     float limit = fmax2(k->miter, 1.0f), total = 0.f, next = 0.f;
     int nd = k->ndash & ~1, d = 0, on = 1, ok = 1;

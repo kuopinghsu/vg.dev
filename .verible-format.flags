@@ -1,0 +1,14 @@
+--column_limit=100
+--indentation_spaces=2
+--port_declarations_indentation=indent
+--formal_parameters_indentation=indent
+--named_port_indentation=indent
+--named_parameter_indentation=indent
+--port_declarations_alignment=align
+--formal_parameters_alignment=align
+--named_port_alignment=align
+--named_parameter_alignment=align
+--module_net_variable_alignment=align
+--struct_union_members_alignment=align
+--assignment_statement_alignment=align
+--enum_assignment_statement_alignment=align

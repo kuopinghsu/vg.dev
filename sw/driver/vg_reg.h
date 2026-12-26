@@ -34,6 +34,7 @@
 #define VG_REG_SURF_WIDTH       0x028   /* Surface Width  (pixels)           */
 #define VG_REG_SURF_HEIGHT      0x02C   /* Surface Height (pixels)           */
 #define VG_REG_SURF_FORMAT      0x030   /* Surface Pixel Format              */
+#define VG_REG_SURF_LAYOUT      0x034   /* VG_LAYOUT_*: buffers stored in tiles */
 
 /* --- Scissor / Viewport ---
  * Scissoring is the union of SCISSOR_COUNT rectangles held in on-chip RAM.
@@ -130,6 +131,25 @@
 #define VG_PIXSHIFT(r, g, b, a) \
     ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | (uint32_t)(a) << 24)
 
+/* --- Tiled memory layout ---
+ * By default a picture lies in memory row after row.  With its layout bit set it consists
+ * of tiles of 256 bytes x 8 rows, whatever the pixel format: 64x8 pixels of 32 bits.  A tile
+ * takes 2 KB without a gap, row after row, and the tiles follow each other in reading order.
+ * Pixels that are close to each other are then in the same DRAM page.
+ * The base address must be a multiple of 2048 and the stride a positive multiple of 256;
+ * a picture takes stride * (height rounded up to 8) bytes.  Rows of the coverage buffer are
+ * always as short as possible: 4 * width, or VG_TILED_STRIDE(4 * width) with tiles. */
+#define VG_TILED_ALIGN          2048
+#define VG_TILED_STRIDE(bytes)  (((uint32_t)(bytes) + 255) & ~255u)
+#define VG_TILED_SIZE(stride, h) ((size_t)(stride) * (((size_t)(h) + 7) & ~(size_t)7))
+/* byte xb of row y, from the base address */
+#define VG_TILED_OFFSET(stride, xb, y) \
+    (((int64_t)(y) >> 3) * 8 * (stride) + ((int64_t)(xb) >> 8) * 2048 + ((y) & 7) * 256 + ((xb) & 255))
+/* VG_REG_SURF_LAYOUT */
+#define VG_LAYOUT_SURF          (1u << 0)   /* the surface                    */
+#define VG_LAYOUT_COV           (1u << 1)   /* the coverage buffer            */
+#define VG_LAYOUT_MASK          (1u << 2)   /* the mask layer                 */
+
 /* --- Texture units: 0 = drawn image, 1 = pattern paint --- */
 #define VG_TEX_IMAGE            0
 #define VG_TEX_PATTERN          1
@@ -138,9 +158,11 @@
 #define VG_TEX_PIXBITS          0x000
 #define VG_TEX_PIXSHIFT         0x004
 #define VG_TEX_ORG_X            0x008   /* pixel offset of the image inside its storage */
+#define VG_TEX_ORG_Y            0x00C   /* row of the image inside its storage, 0 to 7 */
 #define VG_TEX_TILING           0x010   /* 0=fill 1=pad 2=repeat 3=reflect   */
 #define VG_TEX_QUALITY          0x014   /* 0=point 1=bilinear 2=EWA on mip-maps */
 #define VG_TEX_LEVELS           0x018   /* number of valid levels (>= 1)     */
+#define VG_TEX_LAYOUT           0x01C   /* bit 0: all levels are stored in tiles */
 #define VG_TEX_MATRIX(i)        (0x020 + (i) * 4)  /* surface->texel, row-major 3x3 float */
 #define VG_TEX_PROJ             0x044   /* 1 when row 2 of the matrix is not (0,0,1) */
 #define VG_TEX_FILL(i)          (0x048 + (i) * 4)  /* tile fill colour, float sRGBA */
@@ -188,6 +210,18 @@
 #define VG_REG_COLOR_XFORM_7    0x250   /* bias A                           */
 #define VG_REG_RAMP_PREMULT     0x254   /* 1 when ramp is interpolated premultiplied */
 
+/* --- Command List ---
+ * Register writes that the core reads from memory by itself: LIST_SIZE entries of
+ * two 32-bit words, register offset and value, at LIST_ADDR (a multiple of 64).
+ * They take effect in order, like writes by software.  Operations are started by
+ * writing CTRL, PATH_KICK or COV_RESOLVE as usual; the next entries wait until the
+ * registers are free.  VG_IRQ_LIST_DONE comes when the last operation is complete.
+ * A list must not write LIST_KICK. */
+#define VG_REG_LIST_ADDR        0x280   /* First entry (bus addr)            */
+#define VG_REG_LIST_SIZE        0x284   /* Number of entries                 */
+#define VG_REG_LIST_KICK        0x288   /* Write any value to start          */
+#define VG_REG_LIST_POS         0x28C   /* Entries taken so far (read-only)  */
+
 /* --- Performance Counters (read-only) --- */
 #define VG_REG_PERF_CYCLES      0x300   /* Total clock cycles                */
 #define VG_REG_PERF_EDGES       0x304   /* Edges processed                   */
@@ -212,13 +246,16 @@
 #define VG_STATUS_IDLE          (1u << 0)   /* 1 = accelerator is idle        */
 #define VG_STATUS_FE_BUSY       (1u << 1)   /* Front-End busy                 */
 #define VG_STATUS_BE_BUSY       (1u << 2)   /* Back-End busy                  */
+#define VG_STATUS_REGS_BUSY     (1u << 3)   /* A write to an operation's registers would wait */
+#define VG_STATUS_LIST_BUSY     (1u << 4)   /* A command list is in work      */
 #define VG_STATUS_BUS_ERROR     (1u << 30)  /* .. caused by an AXI error response */
-#define VG_STATUS_ERROR         (1u << 31)  /* Last operation failed; 0 while busy */
+#define VG_STATUS_ERROR         (1u << 31)  /* An operation since the last idle state failed; 0 while busy */
 
 /* VG_REG_IRQ_STATUS / VG_REG_IRQ_ENABLE */
 #define VG_IRQ_DONE             (1u << 0)   /* Frame/path render complete     */
-#define VG_IRQ_FE_DONE          (1u << 1)   /* Front-End done                 */
+#define VG_IRQ_FE_DONE          (1u << 1)   /* Registers are free for the next operation */
 #define VG_IRQ_BE_DONE          (1u << 2)   /* Back-End done                  */
+#define VG_IRQ_LIST_DONE        (1u << 3)   /* Command list and all its operations done */
 #define VG_IRQ_BUS_ERROR        (1u << 30)  /* Error caused by an AXI response, with VG_IRQ_ERROR */
 #define VG_IRQ_ERROR            (1u << 31)  /* Error                          */
 

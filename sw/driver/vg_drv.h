@@ -56,6 +56,9 @@ typedef struct {
     uint32_t     width;
     uint32_t     height;
     vg_drv_fmt_t format;
+    int          tiled;      /* 1: stored in tiles, see VG_REG_SURF_LAYOUT: bus_addr is a
+                              * multiple of VG_TILED_ALIGN, stride of 256, and the buffer
+                              * takes VG_TILED_SIZE(stride, height) bytes            */
 } vg_surface_t;
 
 /* =========================================================================
@@ -126,9 +129,11 @@ typedef struct {
     uint32_t  tex_width;
     uint32_t  tex_height;
     vg_drv_fmt_t tex_format;
+    int       tex_tiled;     /* as in vg_surface_t */
     /* Optional mask */
     uintptr_t mask_bus_addr;
     uint32_t  mask_stride;
+    int       mask_tiled;
     int       mask_enable;
 } vg_draw_desc_t;
 
@@ -154,6 +159,12 @@ void vg_drv_release(vg_ctx_t ctx);
 vg_drv_err_t vg_drv_set_surface(vg_ctx_t ctx, const vg_surface_t *surf);
 
 /**
+ * vg_drv_get_surface - The render target of the last vg_drv_set_surface(); width 0 if there was none.
+ * For code that draws somewhere else in between and puts the target back.
+ */
+vg_drv_err_t vg_drv_get_surface(vg_ctx_t ctx, vg_surface_t *surf);
+
+/**
  * vg_drv_clear - Fill the surface rectangle with a solid color.
  * @rgba: packed RGBA8888 colour.
  */
@@ -167,6 +178,31 @@ vg_drv_err_t vg_drv_clear(vg_ctx_t ctx,
  * memory and flushed the CPU cache before calling this function.
  */
 vg_drv_err_t vg_drv_draw_path(vg_ctx_t ctx, const vg_draw_desc_t *desc);
+
+/**
+ * vg_drv_list_begin - Collect the following calls in a command list.
+ * Until vg_drv_list_end() register writes go to memory instead of the hardware, so
+ * any number of set_surface, clear and draw_path calls cost one start and one
+ * interrupt, and the hardware prepares the next draw while it finishes the last.
+ * Path buffers, images and masks must stay unchanged until the list is done.
+ * @buf:      DMA-coherent memory for the list
+ * @bus_addr: its bus address, a multiple of 64
+ * @bytes:    its size; an entry has 8 bytes, a draw takes about 25 to 80 entries
+ */
+vg_drv_err_t vg_drv_list_begin(vg_ctx_t ctx, uint32_t *buf, uintptr_t bus_addr, size_t bytes);
+
+/**
+ * vg_drv_list_end - Close the list and start it.  Non-blocking.
+ * The list before it must be done (vg_drv_finish()): the core ignores a start while a list is in work.
+ * Returns VG_DRV_OUT_OF_MEMORY, and starts nothing, if the memory was too small.  The render target is
+ * then the one from before the list.
+ */
+vg_drv_err_t vg_drv_list_end(vg_ctx_t ctx);
+
+/**
+ * vg_drv_list_cancel - Close the list and start nothing.  The render target is the one from before the list.
+ */
+vg_drv_err_t vg_drv_list_cancel(vg_ctx_t ctx);
 
 /**
  * vg_drv_flush - Signal the hardware to begin rendering.

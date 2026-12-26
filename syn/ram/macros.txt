@@ -1,0 +1,7 @@
+# SRAM macros: name words bits.  One read and one write port, both on the core clock.
+# vg_sram_45.sv builds the memories of vg_top from these.
+vg_ram_64x128 64 128
+vg_ram_256x32 256 32
+vg_ram_512x16 512 16
+vg_ram_512x32 512 32
+vg_ram_1024x32 1024 32

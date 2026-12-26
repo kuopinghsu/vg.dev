@@ -1,5 +1,5 @@
 /*
- * vg_cmodel.c - host side of the OpenVG accelerator C-model.
+ * vg_cmodel.c - host side of the Tessara-VG C-model.
  *
  * Everything the hardware does is in vg_core.c, which is integer-only and is
  * the reference for the RTL.  This file supplies what surrounds the core on a
@@ -16,6 +16,11 @@ struct vg_cmodel {
     vg_core_t core;
     uint32_t *fb;               /* default surface, RGBA8888, row 0 first */
     uint32_t  fb_w, fb_h;
+    uint32_t *cov;              /* coverage buffer allocated here */
+    size_t    cov_size;         /* .. its bytes */
+    void   *(*at)(void *, uint32_t);    /* bus address -> host address, see vg_cmodel_set_bus() */
+    void     *at_user;
+    int       in_list, list_err;        /* a command list is running; one of its operations failed */
 };
 
 #define F_ONE 0x3F800000u       /* 1.0f */
@@ -35,21 +40,41 @@ static uint32_t rf_read(struct vg_cmodel *cm, uint32_t off)
 static void finish(struct vg_cmodel *cm, int err)
 {
     rf_write(cm, VG_REG_PERF_EDGES, rf_read(cm, VG_REG_PERF_EDGES) + cm->core.perf_edges);
+    if (err) cm->list_err = 1;
     rf_write(cm, VG_REG_STATUS, VG_STATUS_IDLE | (err ? VG_STATUS_ERROR : 0));
     rf_write(cm, VG_REG_IRQ_STATUS, rf_read(cm, VG_REG_IRQ_STATUS) | VG_IRQ_DONE | VG_IRQ_FE_DONE |
              VG_IRQ_BE_DONE | (err ? VG_IRQ_ERROR : 0));
+}
+
+/* Coverage buffer for the surface: that of the program (COV_ADDR), or one from here that grows with the
+ * surface.  Coverage that was not resolved before it grew is lost. */
+static int cov_ready(struct vg_cmodel *cm)
+{
+    vg_core_t *c = &cm->core;
+    if (c->cov && c->cov != cm->cov) return 1;
+    uint32_t w = rf_read(cm, VG_REG_SURF_WIDTH), h = rf_read(cm, VG_REG_SURF_HEIGHT);
+    if (w > VG_MAX_DIM) w = VG_MAX_DIM;             /* as the core does */
+    if (h > VG_MAX_DIM) h = VG_MAX_DIM;
+    size_t n = VG_TILED_SIZE(VG_TILED_STRIDE(4 * w), h);        /* enough for both layouts */
+    if (!cm->cov || n > cm->cov_size) {
+        uint32_t *p = calloc(n ? n : 1, 1);
+        if (!p) return 0;
+        free(cm->cov);
+        cm->cov = p;
+        cm->cov_size = n;
+    }
+    c->cov = cm->cov;
+    return 1;
 }
 
 /* External memory for the edge and coverage buffers, allocated on first use. */
 static int mem_ready(struct vg_cmodel *cm)
 {
     vg_core_t *c = &cm->core;
-    size_t w = rf_read(cm, VG_REG_SURF_WIDTH), h = rf_read(cm, VG_REG_SURF_HEIGHT);
     if (!c->edge) c->edge = malloc(sizeof(vgc_edge_t) * VG_MAX_EDGES);
     if (!c->tile_head)
         c->tile_head = malloc(4 * ((size_t)(VG_MAX_DIM / VG_TILE_W) * (VG_MAX_DIM / VG_TILE_H) + 2));
-    if (!c->cov && rf_read(cm, VG_REG_RASTER_SINK)) c->cov = calloc(w * h ? w * h : 1, 4);
-    return c->edge && c->tile_head && (c->cov || !rf_read(cm, VG_REG_RASTER_SINK));
+    return c->edge && c->tile_head && (!rf_read(cm, VG_REG_RASTER_SINK) || cov_ready(cm));
 }
 
 /* The tile-list buffer is enlarged when the core reports that it is too small,
@@ -110,7 +135,7 @@ void vg_cmodel_destroy(vg_cmodel_t cm)
     free(cm->core.edge);
     free(cm->core.tile_head);
     free(cm->core.tile_ids);
-    free(cm->core.cov);
+    free(cm->cov);
     free(cm->fb);
     free(cm);
 }
@@ -125,16 +150,74 @@ static void write_packed(struct vg_cmodel *cm, uint32_t reg, uint32_t v)
     for (int k = 0; k < 4; k++) rf_write(cm, reg + 4 * k, f_bits((float)(v >> (24 - 8 * k) & 255) / 255.0f));
 }
 
+void vg_cmodel_set_bus(vg_cmodel_t cm, void *(*at)(void *user, uint32_t addr), void *user)
+{
+    if (!cm) return;
+    cm->at = at;
+    cm->at_user = user;
+}
+
+/* With a bus: the registers that the pointers of the core stand for. */
+static void write_pointer(struct vg_cmodel *cm, uint32_t offset, uint32_t val)
+{
+    vg_core_t *c = &cm->core;
+    switch (offset) {
+    case VG_REG_SURF_ADDR:   c->surf = cm->at(cm->at_user, val); return;
+    case VG_REG_SURF_STRIDE: c->surf_stride = (int32_t)val; return;
+    case VG_REG_PATH_ADDR:   c->path = cm->at(cm->at_user, val); return;
+    case VG_REG_PATH_SIZE:   c->path_size = val; return;
+    case VG_REG_MASK_ADDR:   c->mask = cm->at(cm->at_user, val); return;
+    case VG_REG_MASK_STRIDE: c->mask_stride = (int32_t)val; return;
+    case VG_REG_COV_ADDR:    c->cov = cm->at(cm->at_user, val); return;
+    }
+    for (int u = 0; u < 2; u++)
+        for (int l = 0; l < VG_MAX_MIP; l++)
+            if (offset == VG_REG_TEX(u, VG_TEX_LV(l, 0))) c->tex_ptr[u][l] = cm->at(cm->at_user, val);
+}
+
+/* Command list: the same writes, one after the other, read in lines of 64 bytes.  A line without memory
+ * behind it is a bus error, which ends the list as in hardware. */
+static void run_list(struct vg_cmodel *cm)
+{
+    uint32_t n = rf_read(cm, VG_REG_LIST_SIZE), addr = rf_read(cm, VG_REG_LIST_ADDR) & ~63u;
+    const uint32_t *e = NULL;
+    int bus_err = 0;
+    cm->in_list = 1;
+    cm->list_err = 0;
+    rf_write(cm, VG_REG_LIST_POS, 0);
+    for (uint32_t i = 0; i < n; i++) {
+        if (i % 8 == 0) {
+            e = cm->at ? cm->at(cm->at_user, addr + 8 * i) : NULL;
+            if (!e) { bus_err = 1; break; }
+        }
+        rf_write(cm, VG_REG_LIST_POS, i + 1);
+        vg_cmodel_reg_write(cm, e[i % 8 * 2] & 0x7FFF, e[i % 8 * 2 + 1]);
+    }
+    cm->in_list = 0;
+    rf_write(cm, VG_REG_STATUS, VG_STATUS_IDLE | (cm->list_err || bus_err ? VG_STATUS_ERROR : 0) | (bus_err ? VG_STATUS_BUS_ERROR : 0));
+    rf_write(cm, VG_REG_IRQ_STATUS, rf_read(cm, VG_REG_IRQ_STATUS) | VG_IRQ_LIST_DONE |
+             (bus_err ? VG_IRQ_DONE | VG_IRQ_FE_DONE | VG_IRQ_BE_DONE | VG_IRQ_ERROR | VG_IRQ_BUS_ERROR : 0));
+}
+
 void vg_cmodel_reg_write(vg_cmodel_t cm, uint32_t offset, uint32_t val)
 {
     if (!cm) return;
+    if (offset == VG_REG_IRQ_STATUS) {              /* write 1 to clear */
+        rf_write(cm, offset, rf_read(cm, offset) & ~val);
+        return;
+    }
+    if (offset == VG_REG_LIST_KICK) {
+        if (!cm->in_list) run_list(cm);
+        return;
+    }
     rf_write(cm, offset, val);
+    if (cm->at) write_pointer(cm, offset, val);
     if (offset == VG_REG_CTRL && (val & VG_CTRL_CLEAR)) {
         if (mem_ready(cm)) finish(cm, vgc_clear(&cm->core));
     } else if (offset == VG_REG_PATH_KICK || offset == VG_REG_CTRL) {
         if (val & VG_CTRL_START) vg_cmodel_run(cm);
     } else if (offset == VG_REG_COV_RESOLVE) {
-        if (cm->core.cov) finish(cm, vgc_resolve(&cm->core));
+        if (cm->core.cov && cov_ready(cm)) finish(cm, vgc_resolve(&cm->core));
     } else if (offset == VG_REG_FILL_COLOR) {
         write_packed(cm, VG_REG_FILL_COLOR_R_F, val);
     } else if (offset >= VG_REG_CRAMP_OFFSET(0) && offset <= VG_REG_CRAMP_COLOR(15)) {

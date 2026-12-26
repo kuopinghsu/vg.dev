@@ -35,12 +35,14 @@ int main(int argc, char **argv)
             memset(r[u], 0, sizeof r[u]); uint32_t *p = r[u]; int f = rnd() % 11, l2 = fm[f][0] >> 20 & 7;
             int w = 1 + rnd() % (big ? 400 : 60), h = 1 + rnd() % (big ? 300 : 60), org = rnd() % 3 ? 0 : rnd() % 40; if (rnd() & 1) { w = 1 << rnd() % (big ? 9 : 7); h = 1 << rnd() % (big ? 9 : 7); }
             p[VG_TEX_PIXBITS / 4] = fm[f][0]; p[VG_TEX_PIXSHIFT / 4] = fm[f][1]; p[VG_TEX_ORG_X / 4] = org; p[VG_TEX_TILING / 4] = rnd() & 3;
+            int tl = rnd() % 3 == 0, oy = rnd() % 3 ? 0 : rnd() % 8; p[VG_TEX_LAYOUT / 4] = tl; p[VG_TEX_ORG_Y / 4] = oy;
             int qu = only >= 0 ? only : rnd() % 4 ? q : rnd() % 3; p[VG_TEX_QUALITY / 4] = qu; if (en >> u & 1) kinds |= 1 << qu;
             int lv = qu == 2 ? 1 + rnd() % 8 : 1; p[VG_TEX_LEVELS / 4] = lv;
             for (int l = 0; l < lv; l++) {
                 int lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1, st = (((lw + (l ? 0 : org)) << l2) + 31) / 32 * 4 + 4 * (rnd() % 3); uint32_t a = 4 * (rnd() % 1000) + 200000u * (l > 3 ? 3 : l) + 1600000u * u;
                 if (l == 0 && (long)st * h > 700000) st = 700000 / h & ~3;
-                if (rnd() % 4 == 0) { a += st * (lh - 1); st = -st; }
+                if (tl) { st = (int)VG_TILED_STRIDE(((size_t)(lw + (l ? 0 : org)) << l2) / 8 + 1) + 256 * (rnd() % 2); a = (a + 2047) & ~2047u; }
+                else if (rnd() % 4 == 0) { a += st * (lh - 1 + oy); st = -st; }   // upside down: row 0, behind the offset, is the last one
                 p[VG_TEX_LV(l, 0) / 4] = a; p[VG_TEX_LV(l, 1) / 4] = st; p[VG_TEX_LV(l, 2) / 4] = lw; p[VG_TEX_LV(l, 3) / 4] = lh;
             }
             float sc = powf(2.0f, sg(rnd() % 3 ? 1 : 3)), an = rnd() % 3 ? 0 : sg(3.2f), sx = sc * (rnd() % 4 ? 1 : 1 + u01() * 4), tx = sg(200), ty = sg(200);
@@ -51,7 +53,7 @@ int main(int argc, char **argv)
             for (int k = 0; k < 4; k++) p[VG_TEX_FILL(k) / 4] = fb(u01());
             shim_tex_t o; shim_tex_setup(u, p, mem, &o);
             auto wr = [&](int k, int x, uint64_t d) { t.we = 1; t.un_w = u; t.kind = k; t.idx = x; t.wd = d; tick(); t.we = 0; };
-            wr(0, 0, (uint64_t)fm[f][1] << 32 | fm[f][0]); wr(1, 0, (uint64_t)((p[VG_TEX_PROJ / 4] & 1) << 8 | (uint32_t)o.levels << 4 | (uint32_t)qu << 2 | p[VG_TEX_TILING / 4]) << 32 | (uint32_t)org);
+            wr(0, 0, (uint64_t)fm[f][1] << 32 | fm[f][0]); wr(1, 0, (uint64_t)((uint32_t)oy << 10 | (uint32_t)tl << 9 | (p[VG_TEX_PROJ / 4] & 1) << 8 | (uint32_t)o.levels << 4 | (uint32_t)qu << 2 | p[VG_TEX_TILING / 4]) << 32 | (uint32_t)org);
             for (int k = 0; k < 9; k++) wr(2, k, (uint64_t)o.m[k]);
             for (int l = 0; l < lv; l++) { wr(3, l, (uint64_t)p[VG_TEX_LV(l, 1) / 4] << 32 | p[VG_TEX_LV(l, 0) / 4]); wr(4, l, (uint64_t)p[VG_TEX_LV(l, 3) / 4] << 32 | p[VG_TEX_LV(l, 2) / 4]); }
             wr(5, 0, (uint64_t)o.fill[0] << 21 | o.fill[1]); wr(5, 1, (uint64_t)o.fill[2] << 21 | o.fill[3]);

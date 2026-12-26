@@ -48,7 +48,8 @@ int  vgp_point(const vgp_path_t *p, int start, int n, float dist, float pt[2], f
 int  vgp_bounds(const vgp_path_t *p, float min[2], float max[2]);
 int  vgp_fill_stream(const vgp_path_t *p, vgp_stream_t *s, int *exp);   /* coordinates are scaled by 2^-exp */
 /* Stroke outline in surface space (m: user to surface, column-major 3x3).
- * Every piece ends with FLUSH and is meant for the coverage buffer. */
+ * Every piece ends with FLUSH and is meant for the coverage buffer.  Curves get as many
+ * pieces as their size and bend on the surface need, at most 256. */
 int  vgp_stroke_stream(const vgp_path_t *p, const float m[9], const vgp_stroke_t *k, vgp_stream_t *s);
 
 #endif /* VG_PATH_H */

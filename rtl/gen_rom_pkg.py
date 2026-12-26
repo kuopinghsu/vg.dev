@@ -54,7 +54,7 @@ def pair(name, a, d, comment):          # base value and step in one ROM word
 
 print("//" + "=" * (WIDTH - 2))
 print("""// File    : vg_rom_pkg.sv
-// Project : OpenVG 1.1 accelerator
+// Project : Tessara-VG
 // Package : vg_rom_pkg
 // Purpose : Number formats, constants and tables shared with the C core
 // Used by : vg_pkg and all modules
@@ -66,6 +66,8 @@ print("""// File    : vg_rom_pkg.sv
 //
 // Tables for interpolation hold {base, step} in one word, so that one read gives both.""")
 print("//" + "=" * (WIDTH - 2) + "\n")
+print("// The generator sets the layout; Verible would put every number of a table on its own line.")
+print("// verilog_format: off")
 print("package vg_rom_pkg;\n")
 print("  // Number formats: fraction bits (VI: integer bits)")
 for k in ("VF", "VI", "AF", "PF", "TF", "MF", "CF", "WF", "GF", "RF", "UF", "EF"):

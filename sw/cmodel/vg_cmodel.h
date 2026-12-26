@@ -88,6 +88,16 @@ void vg_cmodel_set_tex_level  (vg_cmodel_t cm, int unit, int level, const void *
 void vg_cmodel_set_image_ptr  (vg_cmodel_t cm, const void *ptr,
                                uint32_t stride, uint32_t w, uint32_t h);
 
+/**
+ * vg_cmodel_set_bus - use the address registers instead of the calls above.
+ *
+ * @at: returns the host address of a bus address, NULL if there is no memory.  From now on a write
+ * to SURF_ADDR, PATH_ADDR, MASK_ADDR, COV_ADDR or the address of a mip level sets the pointer, as
+ * in hardware.  Command lists (VG_REG_LIST_KICK) need it, too; it is called for each of their
+ * lines of 64 bytes, and NULL ends the list with a bus error.
+ */
+void vg_cmodel_set_bus(vg_cmodel_t cm, void *(*at)(void *user, uint32_t addr), void *user);
+
 #ifdef __cplusplus
 }
 #endif

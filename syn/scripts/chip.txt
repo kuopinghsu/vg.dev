@@ -1,0 +1,4 @@
+# Arrangement of the blocks on the chip, found by floorplan.py --search.
+# Postfix: "|" puts the two parts before it side by side, "-" the second one above the first.
+ras2 ras1 rop3 rop2 rop1 | | grd3 | | - fe2 fe1 - ctl | shd2 | - tib tia | - tex2 tex8 tex4 - tex3 | | tex1 grd2 tex5 | grd1 shd3 | - - tex6 tex7 - shd1 rmp3 - - | - rmp1 rmp2 | - |
+later u_core_n_(hit|miss)_\d+_ 0.07

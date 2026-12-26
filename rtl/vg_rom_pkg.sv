@@ -1,6 +1,6 @@
 //==================================================================================================
 // File    : vg_rom_pkg.sv
-// Project : OpenVG 1.1 accelerator
+// Project : Tessara-VG
 // Package : vg_rom_pkg
 // Purpose : Number formats, constants and tables shared with the C core
 // Used by : vg_pkg and all modules
@@ -13,6 +13,8 @@
 // Tables for interpolation hold {base, step} in one word, so that one read gives both.
 //==================================================================================================
 
+// The generator sets the layout; Verible would put every number of a table on its own line.
+// verilog_format: off
 package vg_rom_pkg;
 
   // Number formats: fraction bits (VI: integer bits)

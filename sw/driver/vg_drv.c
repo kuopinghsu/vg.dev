@@ -25,10 +25,23 @@ static inline uint32_t float_to_u32(float f)
 struct vg_ctx {
     volatile uint32_t *base;
     vg_surface_t       surface;
+    /* command list, see vg_drv_list_begin() */
+    uint32_t          *list;        /* NULL: writes go to the hardware */
+    uint32_t           list_bus;
+    size_t             list_n, list_max;    /* entries */
+    vg_surface_t       list_surface;        /* render target when it began */
 };
 
 static inline void reg_write(vg_ctx_t ctx, uint32_t offset, uint32_t val)
 {
+    if (ctx->list) {                /* an entry: register, value */
+        if (ctx->list_n < ctx->list_max) {
+            ctx->list[2 * ctx->list_n]     = offset;
+            ctx->list[2 * ctx->list_n + 1] = val;
+        }
+        ctx->list_n++;
+        return;
+    }
     ctx->base[offset / 4] = val;
 }
 
@@ -74,14 +87,23 @@ void vg_drv_release(vg_ctx_t ctx)
 {
     if (!ctx)
         return;
+    ctx->list = NULL;               /* an open list never starts; this write is for the hardware */
     reg_write(ctx, VG_REG_CTRL, 0);
     free(ctx);
+}
+
+/* What the tiled layout demands of a buffer. */
+static int layout_ok(int tiled, uintptr_t addr, uint32_t stride)
+{
+    return !tiled || (addr % VG_TILED_ALIGN == 0 && stride % 256 == 0 && (int32_t)stride > 0);
 }
 
 vg_drv_err_t vg_drv_set_surface(vg_ctx_t ctx, const vg_surface_t *surf)
 {
     if (!ctx || !surf)
         return VG_DRV_BAD_HANDLE;
+    if (!layout_ok(surf->tiled, surf->bus_addr, surf->stride))
+        return VG_DRV_ILLEGAL_ARG;
 
     uint32_t bits, shift;
     if (!vg_setup_format((uint32_t)surf->format, &bits, &shift))
@@ -94,10 +116,19 @@ vg_drv_err_t vg_drv_set_surface(vg_ctx_t ctx, const vg_surface_t *surf)
     reg_write(ctx, VG_REG_SURF_WIDTH,  surf->width);
     reg_write(ctx, VG_REG_SURF_HEIGHT, surf->height);
     reg_write(ctx, VG_REG_SURF_FORMAT, (uint32_t)surf->format);
+    reg_write(ctx, VG_REG_SURF_LAYOUT, surf->tiled ? VG_LAYOUT_SURF : 0);
     reg_write(ctx, VG_REG_SURF_PIXBITS,  bits);
     reg_write(ctx, VG_REG_SURF_PIXSHIFT, shift);
     reg_write(ctx, VG_REG_SURF_SAMPLES,  1);
 
+    return VG_DRV_OK;
+}
+
+vg_drv_err_t vg_drv_get_surface(vg_ctx_t ctx, vg_surface_t *surf)
+{
+    if (!ctx || !surf)
+        return VG_DRV_BAD_HANDLE;
+    *surf = ctx->surface;
     return VG_DRV_OK;
 }
 
@@ -165,6 +196,9 @@ vg_drv_err_t vg_drv_draw_path(vg_ctx_t ctx, const vg_draw_desc_t *desc)
      * drawn with RASTER_SINK / COV_RESOLVE; the core has no stroker. */
     if (desc->enabled_stroke)
         return VG_DRV_UNSUPPORTED;
+    if ((desc->tex_bus_addr && !layout_ok(desc->tex_tiled, desc->tex_bus_addr, desc->tex_stride)) ||
+        (desc->mask_enable && !layout_ok(desc->mask_tiled, desc->mask_bus_addr, desc->mask_stride)))
+        return VG_DRV_ILLEGAL_ARG;
 
     /* --- Transformation matrix --- */
     reg_write_f(ctx, VG_REG_MATRIX_SX,  desc->sx);
@@ -190,6 +224,8 @@ vg_drv_err_t vg_drv_draw_path(vg_ctx_t ctx, const vg_draw_desc_t *desc)
         reg_write(ctx, VG_REG_TEX(t, VG_TEX_PIXBITS),  bits);
         reg_write(ctx, VG_REG_TEX(t, VG_TEX_PIXSHIFT), shift);
         reg_write(ctx, VG_REG_TEX(t, VG_TEX_ORG_X),    0);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_ORG_Y),    0);
+        reg_write(ctx, VG_REG_TEX(t, VG_TEX_LAYOUT),   desc->tex_tiled != 0);
         reg_write(ctx, VG_REG_TEX(t, VG_TEX_TILING),   2);
         reg_write(ctx, VG_REG_TEX(t, VG_TEX_QUALITY),  0);
         reg_write(ctx, VG_REG_TEX(t, VG_TEX_LEVELS),   1);
@@ -207,6 +243,8 @@ vg_drv_err_t vg_drv_draw_path(vg_ctx_t ctx, const vg_draw_desc_t *desc)
     if (desc->mask_enable && desc->mask_bus_addr) {
         reg_write(ctx, VG_REG_MASK_ADDR,   (uint32_t)desc->mask_bus_addr);
         reg_write(ctx, VG_REG_MASK_STRIDE, desc->mask_stride);
+        reg_write(ctx, VG_REG_SURF_LAYOUT, (ctx->surface.tiled ? VG_LAYOUT_SURF : 0) |
+                                           (desc->mask_tiled ? VG_LAYOUT_MASK : 0));
         reg_write(ctx, VG_REG_MASK_EN,     1);
     } else {
         reg_write(ctx, VG_REG_MASK_EN, 0);
@@ -226,11 +264,64 @@ vg_drv_err_t vg_drv_draw_path(vg_ctx_t ctx, const vg_draw_desc_t *desc)
     return VG_DRV_OK;
 }
 
+vg_drv_err_t vg_drv_list_begin(vg_ctx_t ctx, uint32_t *buf, uintptr_t bus_addr, size_t bytes)
+{
+    if (!ctx)
+        return VG_DRV_BAD_HANDLE;
+    if (!buf || (bus_addr & 63) || ctx->list)
+        return VG_DRV_ILLEGAL_ARG;
+
+    ctx->list     = buf;
+    ctx->list_bus = (uint32_t)bus_addr;
+    ctx->list_n   = 0;
+    ctx->list_max = bytes / 8;
+    ctx->list_surface = ctx->surface;
+    return VG_DRV_OK;
+}
+
+/* The open list is given up: the core keeps the render target it had in front of the list. */
+static void list_drop(vg_ctx_t ctx)
+{
+    ctx->list = NULL;
+    ctx->surface = ctx->list_surface;
+}
+
+vg_drv_err_t vg_drv_list_end(vg_ctx_t ctx)
+{
+    if (!ctx)
+        return VG_DRV_BAD_HANDLE;
+    if (!ctx->list)
+        return VG_DRV_ILLEGAL_ARG;
+
+    if (ctx->list_n > ctx->list_max) {
+        list_drop(ctx);
+        return VG_DRV_OUT_OF_MEMORY;
+    }
+    ctx->list = NULL;
+    reg_write(ctx, VG_REG_LIST_ADDR, ctx->list_bus);
+    reg_write(ctx, VG_REG_LIST_SIZE, (uint32_t)ctx->list_n);
+    reg_write(ctx, VG_REG_LIST_KICK, 1);
+    return VG_DRV_OK;
+}
+
+vg_drv_err_t vg_drv_list_cancel(vg_ctx_t ctx)
+{
+    if (!ctx)
+        return VG_DRV_BAD_HANDLE;
+    if (!ctx->list)
+        return VG_DRV_ILLEGAL_ARG;
+    list_drop(ctx);
+    return VG_DRV_OK;
+}
+
 vg_drv_err_t vg_drv_flush(vg_ctx_t ctx)
 {
     if (!ctx)
         return VG_DRV_BAD_HANDLE;
-    uint32_t ctrl = reg_read(ctx, VG_REG_CTRL);
+    if (ctx->list)                  /* the list starts at vg_drv_list_end() */
+        return VG_DRV_OK;
+    /* CTRL reads back as written: a start command in it must not be repeated */
+    uint32_t ctrl = reg_read(ctx, VG_REG_CTRL) & ~(VG_CTRL_START | VG_CTRL_CLEAR);
     reg_write(ctx, VG_REG_CTRL, ctrl | VG_CTRL_FLUSH);
     return VG_DRV_OK;
 }

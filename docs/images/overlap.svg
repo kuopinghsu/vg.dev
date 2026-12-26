@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 684 296" width="684" height="296" role="img">
+  <title>Three operations that overlap: registers, front end, tilers, back end</title>
+  <rect x="0" y="0" width="684" height="296" fill="#ffffff"/>
+  <text x="8" y="35" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#1c1c1c">Registers</text>
+  <text x="8" y="47" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">written, locked (dark)</text>
+  <polyline points="112,50 668,50" fill="none" stroke="#33506f" stroke-width="1.2" stroke-opacity="0.35"/>
+  <text x="8" y="77" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#1c1c1c">Front end</text>
+  <text x="8" y="89" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">vg_fe: path to edges</text>
+  <polyline points="112,92 668,92" fill="none" stroke="#33506f" stroke-width="1.2" stroke-opacity="0.35"/>
+  <text x="8" y="119" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#1c1c1c">Tiler 0</text>
+  <text x="8" y="131" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">edges of an operation</text>
+  <polyline points="112,134 668,134" fill="none" stroke="#33506f" stroke-width="1.2" stroke-opacity="0.35"/>
+  <text x="8" y="161" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#1c1c1c">Tiler 1</text>
+  <text x="8" y="173" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">edges of an operation</text>
+  <polyline points="112,176 668,176" fill="none" stroke="#33506f" stroke-width="1.2" stroke-opacity="0.35"/>
+  <text x="8" y="203" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="start" fill="#1c1c1c">Back end</text>
+  <text x="8" y="215" font-family="sans-serif" font-size="9" text-anchor="start" fill="#1c1c1c">drawing</text>
+  <polyline points="112,218 668,218" fill="none" stroke="#33506f" stroke-width="1.2" stroke-opacity="0.35"/>
+  <rect x="116" y="24" width="34" height="26" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="133.0" y="41" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">1</text>
+  <rect x="150" y="24" width="28" height="26" fill="#33506f" stroke="#33506f" stroke-width="1"/>
+  <text x="164.0" y="41" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#ffffff">1</text>
+  <rect x="158" y="66" width="50" height="26" fill="#fbeed6" stroke="#33506f" stroke-width="1"/>
+  <text x="183.0" y="83" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">1</text>
+  <rect x="158" y="108" width="142" height="26" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="229.0" y="125" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">1</text>
+  <rect x="168" y="192" width="132" height="26" fill="#dff0e3" stroke="#33506f" stroke-width="1"/>
+  <text x="234.0" y="209" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">1</text>
+  <polyline points="300,218 300,236" fill="none" stroke="#33506f" stroke-width="1.2" stroke-dasharray="3 2"/>
+  <text x="300" y="247" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">DONE</text>
+  <polyline points="178,24 178,14" fill="none" stroke="#33506f" stroke-width="1.2" stroke-dasharray="3 2"/>
+  <text x="178" y="10" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">FE_DONE</text>
+  <rect x="178" y="24" width="34" height="26" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="195.0" y="41" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">2</text>
+  <rect x="212" y="24" width="104" height="26" fill="#33506f" stroke="#33506f" stroke-width="1"/>
+  <text x="264.0" y="41" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#ffffff">2</text>
+  <rect x="216" y="66" width="74" height="26" fill="#fbeed6" stroke="#33506f" stroke-width="1"/>
+  <text x="253.0" y="83" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">2</text>
+  <rect x="216" y="150" width="224" height="26" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="328.0" y="167" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">2</text>
+  <rect x="306" y="192" width="134" height="26" fill="#dff0e3" stroke="#33506f" stroke-width="1"/>
+  <text x="373.0" y="209" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">2</text>
+  <polyline points="440,218 440,236" fill="none" stroke="#33506f" stroke-width="1.2" stroke-dasharray="3 2"/>
+  <text x="440" y="247" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">DONE</text>
+  <polyline points="316,24 316,14" fill="none" stroke="#33506f" stroke-width="1.2" stroke-dasharray="3 2"/>
+  <text x="316" y="10" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">FE_DONE</text>
+  <rect x="316" y="24" width="34" height="26" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="333.0" y="41" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">3</text>
+  <rect x="350" y="24" width="106" height="26" fill="#33506f" stroke="#33506f" stroke-width="1"/>
+  <text x="403.0" y="41" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#ffffff">3</text>
+  <rect x="354" y="66" width="72" height="26" fill="#fbeed6" stroke="#33506f" stroke-width="1"/>
+  <text x="390.0" y="83" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">3</text>
+  <rect x="354" y="108" width="206" height="26" fill="#ffffff" stroke="#33506f" stroke-width="1"/>
+  <text x="457.0" y="125" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">3</text>
+  <rect x="446" y="192" width="114" height="26" fill="#dff0e3" stroke="#33506f" stroke-width="1"/>
+  <text x="503.0" y="209" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#1c1c1c">3</text>
+  <polyline points="560,218 560,236" fill="none" stroke="#33506f" stroke-width="1.2" stroke-dasharray="3 2"/>
+  <text x="560" y="247" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">DONE</text>
+  <polyline points="456,24 456,14" fill="none" stroke="#33506f" stroke-width="1.2" stroke-dasharray="3 2"/>
+  <text x="456" y="10" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">FE_DONE</text>
+  <text x="322" y="83" font-family="sans-serif" font-size="9" text-anchor="middle" fill="#1c1c1c">idle</text>
+  <polyline points="116,266 668,266" fill="none" stroke="#33506f" stroke-width="1.2"/>
+  <polygon points="668,266 662.6,268.6 662.6,263.4" fill="#33506f"/>
+  <text x="668" y="280" font-family="sans-serif" font-size="9" text-anchor="end" fill="#1c1c1c">time, not to scale</text>
+</svg>

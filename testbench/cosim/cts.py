@@ -5,7 +5,7 @@ Both must produce exactly the same files: every byte counts, no CTS limits are a
 The answers of the RTL come from the RTL alone (the check against the C core inside
 vg_sim.cpp is off, so nothing can be repaired on the way).
 
-  cts.py DIR [-t TESTS] [-c CONFIGS] [-j JOBS]
+  cts.py DIR [-t TESTS] [-c CONFIGS] [-j JOBS] [-b BATCH]
 
 DIR holds the programs gen_cmodel and gen_rtl.  Results go to DIR/cts_run1, or to cts_run2,
 ... while another run is using the first one:
@@ -17,6 +17,10 @@ A terminal shows a progress line that is updated every second; a log file gets o
 per minute.  The remaining time comes from the times of earlier runs (DIR/cts_times.json)
 and of the tests finished so far.  Ctrl-C stops the run.
 TESTS:   IDs or beginnings of IDs, e.g. "A10101" or "A1 G2"; default all
+BATCH:   operations overlap: the RTL gets them in command lists of up to BATCH.  The program must see
+         its picture before the list is full, so it works with the C core's; the simulator compares
+         the RTL's memory with it after every list, and any difference makes the program fail.
+The variable VG_SIM_TILED (make: TILED=1) gives the RTL its buffers in the tiled layout, see vg_sim.cpp.
 CONFIGS: config IDs, e.g. "1 6"; default all that support pbuffers of the CTS
 
 Exit code 0: all files identical.  1: differences, missing files or a program failed.
@@ -76,7 +80,7 @@ def job(config, k, tests):
         os.makedirs(work, exist_ok=True)
         with open(os.path.join(work, "list.txt"), "w") as f:
             f.write("\n".join(tests) + "\n")
-        code = generator(m, work, ["-c", str(config), "-f", "list.txt"], VG_SIM_CHECK="0")
+        code = generator(m, work, ["-c", str(config), "-f", "list.txt"], VG_SIM_CHECK="0", VG_SIM_BATCH=str(opt.batch))
         log = open(os.path.join(work, "log"), errors="replace").read()
         if code:
             r["failed"].append(f"config {config}: {m} ended with code {code}, see {work}/log")
@@ -192,6 +196,7 @@ ap.add_argument("dir")
 ap.add_argument("-t", "--tests", default="")
 ap.add_argument("-c", "--configs", default="")
 ap.add_argument("-j", "--jobs", type=int, default=0)
+ap.add_argument("-b", "--batch", type=int, default=0)
 opt = ap.parse_args()
 DIR = os.path.abspath(opt.dir)
 for i in range(1, 100):                 # the first folder that no other run is using
@@ -233,7 +238,8 @@ left = collections.Counter(c for c, _, _ in jobs)
 sums = {c: collections.Counter() for c in configs}
 bad, failed, t0 = [], [], time.time()
 n = min(opt.jobs or max(1, (os.cpu_count() or 2) - 1), len(jobs))
-print(f"{len(tests)} tests on {len(configs)} configs, C model against RTL, {n} processes", flush=True)
+print(f"{len(tests)} tests on {len(configs)} configs, C model against RTL, {n} processes"
+      + (f", overlapping operations in lists of up to {opt.batch}" if opt.batch else ""), flush=True)
 print(f"results: {OUT}", flush=True)
 bar = Progress(jobs, n, os.path.join(DIR, "cts_times.json"))
 ex = ThreadPoolExecutor(n)

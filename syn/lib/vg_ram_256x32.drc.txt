@@ -1,0 +1,1 @@
+vg_ram_256x32: 0 violations of the FreePDK45 rules (without antenna rules)

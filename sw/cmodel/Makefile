@@ -5,6 +5,8 @@
 #   make compare     – score the cmodel answers with the Khronos report tool, using the
 #                      RI answers as reference (all tests, no exit on mismatch)
 #                      STRICT=1: require identical bytes instead of the CTS limits
+#                      OFFICIAL=1: against the pictures that Khronos publishes with the CTS; those for
+#                      anti-aliasing were made without it, so that the RI fails there, too
 #   make report      – generate summary report only (no re-compare)
 #   make cts         – full pipeline: gen + compare + report
 #
@@ -38,8 +40,8 @@ CFLAGS   := -O2 -std=c11 -Wall -w \
             -DOPENVG_STATIC_LIBRARY -DEGL_STATIC_LIBRARY -D_GNU_SOURCE
 
 SCORER   := $(BUILD)/cts/scorer
-COMPARE  := python3 $(ROOT)/sw/cts/compare_all.py --list $(BUILD)/cts/byte_differences.txt \
-            $(if $(STRICT),,--report $(SCORER) --info $(BUILD)/cts/ri/info/config.inf --work $(BUILD)/cts)
+COMPARE  := python3 $(ROOT)/sw/scripts/compare_all.py --list $(BUILD)/cts/byte_differences.txt \
+            $(if $(STRICT),,--report $(SCORER) --info $(BUILD)/cts/ri/info/config.inf --work $(BUILD)/cts $(if $(OFFICIAL),--official))
 REPORT   := $(BUILD)/cts/report.txt
 RI_ANS   := $(BUILD)/cts/ri/answer
 CM_ANS   := $(BUILD)/cts/cmodel/answer
@@ -73,7 +75,7 @@ cross-check: $(CM_LIB) $(RI_LIB)
 WIDTH_CFGS := 1 6 11 21
 WIDTH_DIR  := $(BUILD)/cts/width
 width-check:
-	$(MAKE) -C $(ROOT)/sw/cts cmodel BUILD=$(WIDTH_DIR) CM_EXTRA="-O2 -DVG_WIDTH_CHECK $(CURDIR)/width_check.c"
+	$(MAKE) -C $(ROOT)/sw/scripts cmodel BUILD=$(WIDTH_DIR) CM_EXTRA="-O2 -DVG_WIDTH_CHECK $(CURDIR)/width_check.c"
 	@cd $(WIDTH_DIR)/cts/cmodel && for c in $(WIDTH_CFGS); do \
 	    VG_WIDTH_LOG=$(WIDTH_DIR)/widths_$$c.txt ./generator -c $$c > gen_$$c.log 2>&1 & done; wait
 	@python3 width_report.py $(WIDTH_CFGS:%=$(WIDTH_DIR)/widths_%.txt)
@@ -98,7 +100,7 @@ $(BUILD)/ri/libOpenVG.a:
 	$(MAKE) -C $(ROOT)/sw/ri BUILD=$(BUILD)/ri
 
 $(BUILD)/cts/ri/generator $(BUILD)/cts/cmodel/generator: $(BUILD)/ri/libOpenVG.a
-	$(MAKE) -C $(ROOT)/sw/cts BUILD=$(BUILD) RI_LIB=$(RI_LIB)
+	$(MAKE) -C $(ROOT)/sw/scripts BUILD=$(BUILD) RI_LIB=$(RI_LIB)
 
 gen: $(BUILD)/cts/ri/generator $(BUILD)/cts/cmodel/generator
 	@echo "=== Running RI generator ==="
@@ -114,7 +116,7 @@ gen: $(BUILD)/cts/ri/generator $(BUILD)/cts/cmodel/generator
 # Stage 2: Compare all answer files (never exit on mismatch)
 # ---------------------------------------------------------------------------
 $(SCORER):
-	$(MAKE) -C $(ROOT)/sw/cts scorer BUILD=$(BUILD)
+	$(MAKE) -C $(ROOT)/sw/scripts scorer BUILD=$(BUILD)
 
 compare: $(SCORER)
 	@echo "=== Comparing RI vs cmodel ==="
@@ -159,7 +161,8 @@ help:
 	@echo "Targets:"
 	@echo "  make              Build cmodel library"
 	@echo "  make gen          Generate CTS answer files (RI + cmodel)"
-	@echo "  make compare      Score cmodel answers with the official CTS limits (STRICT=1: identical bytes)"
+	@echo "  make compare      Score cmodel answers with the official CTS limits (STRICT=1: identical bytes;"
+	@echo "                    OFFICIAL=1: against the pictures of Khronos instead of those of the RI)"
 	@echo "  make report       Generate summary report"
 	@echo "  make cts          Full pipeline: gen + compare + report"
 	@echo "  make rtl-check    Check that the core is integer-only and self-contained"

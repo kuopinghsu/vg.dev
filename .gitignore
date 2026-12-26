@@ -9,6 +9,7 @@ build/
 *.exe
 *.exp
 *.lib
+!syn/lib/*.lib
 *.pdb
 *.ilk
 
@@ -33,16 +34,15 @@ __pycache__/
 .venv/
 venv/
 
-# CTS reference data is checked in; ignore generated CTS outputs
-sw/cts/data/output/
-sw/cts/data/results/
+# outputs of the old copy of the CTS
+sw/cts.old/data/output/
+sw/cts.old/data/results/
 
 # RI reference build artefacts
 sw/ri/build/
 
 # Synthesis / simulation
-syn/work/
-syn/output/
+syn/build/
 testbench/work/
 testbench/*.vcd
 testbench/*.fst

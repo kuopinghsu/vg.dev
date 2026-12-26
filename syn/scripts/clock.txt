@@ -1,0 +1,9 @@
+# Clock trees that need something else than the others, found by trial:  <block> <option> <value>
+#   one_tree 1     SRAMs, clock gates and flip-flops hang on one tree.  Without it the tool builds two and holds one
+#                  back with delay buffers to line them up: in a big block with many SRAMs that missed by 0.1 ns.
+#   late_gates N   N buffers in front of the tree of the clock gates, whose enables get that much more time.
+#                  For a memory of latches: they wait for data from flip-flops with a later clock anyway.
+ras2 one_tree 1
+shd3 late_gates 8
+rop1 one_tree 1
+tex8 one_tree 1

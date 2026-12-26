@@ -1,0 +1,22 @@
+# Physical blocks of vg_top: name, part of the free area that is filled with cells / number of parts,
+# then expressions for the instances that go there.  First match wins.  Names are those after opening
+# modules (partition.py --open), with _ for every special character.
+# A part should have no more than 170,000 cells: the router needs 20 kB of memory for each.
+tia  0.60    u_core_g_til_0__u_til  g_edg_0__.*
+tib  0.60    u_core_g_til_1__u_til  g_edg_1__.*
+ras  0.60/2  u_core_u_ras  u_core_u_jc  g_wb_.*u_wnd
+fe   0.62/2  u_core_u_fe
+ctl  0.60    u_core_u_regs_.*  u_core_u_ctl  u_core_u_area  u_core_u_list  u_core_u_mem  u_core_u_res  u_copy  u_rst
+tex  0.60/8  u_core_u_shd_u_t_.*  g_tc_.*
+grd  0.62/3  u_core_u_shd_u_g  u_core_u_shd_u_gc  u_core_u_shd_u_gi
+rmp  0.60/3  u_core_u_shd_u_r  u_stop  g_2_\d_+u_ramp
+rop  0.60/3  u_core_u_rop  g_2_\d_+u_dst
+shd  0.60/3  u_core_u_shd_.*  u_core_u_msk  u_core_u_dsp  u_core_u_spl  u_core_u_sq  u_core_u_my  u_mline  u_mtag
+
+# The gates between the units go where most of their wires go, but only to these blocks; others anywhere.
+glue u_core_u_shd_u_t_.*       tex
+glue u_core_u_shd_.*           shd
+glue u_core_(?!u_regs|u_ctx).*  ctl shd tia tib ras
+
+# Of these, gates that serve more than ten registers stay here: the address decoder of the registers.
+hub  u_core_u_regs_.*         ctl

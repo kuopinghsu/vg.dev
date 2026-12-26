@@ -1,6 +1,6 @@
-= OpenVG 1.1 Accelerator Core: Datasheet
-:revnumber: 1.0
-:revdate: 2026-12-24
+= Tessara-VG 2D Vector Graphics Accelerator: Datasheet
+:revnumber: 1.2
+:revdate: 2026-12-26
 :doctype: book
 :toc:
 :toclevels: 2
@@ -18,13 +18,24 @@
 
 == Overview
 
+Tessara-VG is a dedicated 2D vector graphics hardware accelerator designed around the OpenVG 1.1
+specification. It combines tile-based rendering, fixed-point graphics processing, and an efficient
+memory architecture for FPGA and ASIC integration.
+
+Developed in SystemVerilog with a bit-exact C reference model, Tessara-VG provides a hardware
+foundation for embedded graphics, human-machine interfaces (HMI), and heterogeneous computing
+platforms.
+
+The name Tessara combines _tessellation_ and _architecture_.
+
 This document describes the SystemVerilog core in `rtl/`: what it does, its signals, clock and
 reset, registers, and how to integrate it. It applies to the core whose register `VERSION` reads
-`0x00010100`.
+`0x00010200`.
 
 The core draws OpenVG 1.1 paths and images into a surface in memory. Software writes the state of
 one drawing operation to registers, starts it, and waits for an interrupt. The core reads the path,
-images and masks over an AXI4 master, and writes the pixels back over the same port.
+images and masks over an AXI4 master, and writes the pixels back over the same port. Software can
+start the next operation while the core still draws, or leave a list with many operations in memory.
 
 === Features
 
@@ -36,6 +47,9 @@ images and masks over an AXI4 master, and writes the pixels back over the same p
 * Images: affine and perspective transformation; nearest, bilinear, or elliptical filter on mip levels
 * Colour transformation, 10 blend modes, mask layer, up to 32 scissor rectangles
 * Non-blocking texture cache, 16 KB by default; size, ways and line size are parameters
+* Separate front end and back end: the core reads the path of the next operation while it draws the one before
+* Optional tiled memory layout for surface, coverage buffer, mask and images, which opens fewer DRAM pages
+* Command lists: the core reads register writes for any number of operations from memory
 * One 128-bit AXI4 master, one AXI4-Lite slave, one level interrupt
 * AXI error responses stop the operation and raise the interrupt
 * One clock, reset synchroniser included
@@ -46,21 +60,34 @@ numbers, which are converted to fixed point on entry.
 
 === What software does
 
-The core has no stroker, no text engine and no image filters. The driver in `sw/driver` turns strokes
-into polygons, converts arcs to centre form (<<path-format>>), and computes gradient and texture matrices.
+The core has no stroker, no text engine and no image filters. The driver in `sw/driver` converts arcs to centre
+form (<<path-format>>) and computes gradient matrices. It doesn't draw strokes: the OpenVG layer in `sw/cmodel` (`vg_path.c`,
+`vg_openvg.c`) shows how to turn them into polygons.
+
+For text, FreeType loads and hints the outlines on the processor, and the core fills them. The driver has two ways to do so (<<text>>):
+
+* `vg_ft.h` turns glyphs and lines of text into paths, and keeps the outlines of glyphs in a cache.
+* `vg_ft_render.h` makes the core a renderer module of FreeType, so programs that ask FreeType for bitmaps need no change.
 
 === Status
 
 The core gives exactly the same bytes as the C reference model `sw/cmodel/vg_core.c`, which passes the
 Khronos conformance tests (<<verification>>).
 
-IMPORTANT: The RTL has been linted and simulated with Verilator only. It has not been synthesised, so
-this document gives no clock frequency, area or power.
+IMPORTANT: The RTL has been verified with Verilator only, neither on an FPGA nor in silicon. The folder `syn/`
+takes it to a layout in a 45 nm library; `syn/README.md` describes how. That library is meant for
+teaching, so treat its frequency and area as a guide only.
 
 == Block diagram
 
-.Block diagram of `vg_top`
+.Block diagram of `vg_top`; an arrow shows the direction of the data
 image::block_diagram.svg[width=100%]
+
+The core consists of a control part and two engines, which work on different operations at the same time:
+
+* *Control* takes register writes from the AXI4-Lite slave and from command lists, and starts the engines.
+* The *front end* reads a path from memory, turns it into straight edges and sorts them into tiles.
+* The *back end* finds the covered pixels, colours them and writes them to memory.
 
 .Modules
 [cols="1m,3",options="header"]
@@ -70,9 +97,16 @@ image::block_diagram.svg[width=100%]
 |vg_rst_sync |Reset synchroniser: asynchronous assertion, synchronous release
 |vg_sram |Behavioural model of an SRAM, to be replaced by macros
 |vg_core |All logic; has one group of ports per kind of SRAM
+2+s|Control
 |vg_regs |Register file, conversion from floating to fixed point, interrupt
-|vg_fe |Path front end: fetch, transformation, curves and arcs to straight edges
-|vg_tiler |Edge store; visits the 64x8 pixel tiles of a shape and sends the edges of each tile
+|vg_list |Reads command lists from memory and writes their entries to the registers
+|vg_ctl |Order of the operations: starts both engines, frees the registers, handles errors
+|vg_ctx |Copies of the registers for the operations in work
+|vg_area |The smallest rectangle around all scissor rectangles: the front end leaves out everything outside
+2+s|Front end
+|vg_fe |Path: fetch, transformation, curves and arcs to straight edges
+|vg_tiler |Edge store; visits the 64x8 pixel tiles of a shape and sends the edges of each tile. There are two.
+2+s|Back end
 |vg_raster |Winding numbers and coverage, up to 64 pixels per clock
 |vg_resolve |Reads the coverage buffer back and clears it
 |vg_pixel |Dispatch, mask, shading, split into memory lines
@@ -80,13 +114,55 @@ image::block_diagram.svg[width=100%]
 |vg_tex, vg_ewa, vg_cache |Texture unit, elliptical filter set-up, caches for texels and mask
 |vg_color |Premultiplication, sRGB and luminance conversion, colour transformation
 |vg_rop |Blending and destination line cache
+2+s|Memory and common parts
 |vg_axi |Joins all memory clients on one AXI4 master
 |vg_lib |FIFOs, delay lines, dividers, square roots
 |vg_pkg, vg_rom_pkg |Types, functions, number formats and tables
 |===
 
-A drawing operation passes the units from left to right. A solid colour skips the mask and shading
-stages when no mask is used, so up to 64 pixels with the same colour are handled in one clock.
+[#engines]
+=== From the registers to the engines
+
+Each engine works on one operation at a time, with its own copy of the registers in `vg_ctx`. While the back end draws
+operation 1, the front end can read the path of operation 2.
+
+. A start command, from software or from a command list, locks the registers. `vg_ctl` keeps the operation waiting until
+an engine is free. At most one operation waits.
+. The front end is idle and a tiler is free: `vg_ctl` copies the registers for `vg_fe` and this tiler and starts them. The
+edges go to the tiler's SRAMs, and to the edge buffer in memory if there are too many.
+. The back end has finished the operation before: `vg_ctl` copies the registers for the back end, starts it, and connects the
+rasteriser to the tiler of this operation. The front end may still be reading the path; the tiler sends each
+shape when it is complete.
+. The back end is set up: `vg_ctl` frees the registers (FE_DONE).
+. All pixels are in memory: the operation ends (DONE), and its tiler is free again.
+
+.Which operation every part holds: three operations, one after the other
+[%unbreakable,cols="7,4,2,2,2,2",options="header"]
+|===
+|Step |Registers |`vg_fe` |Tiler 0 |Tiler 1 |Back end
+|Operation 1 is started, the front end copies it |1, locked |1 |1 |- |-
+|The back end copies operation 1; when it is set up, the registers are free |2 is written |1 |1 |- |1
+|Operation 2 is started; `vg_fe` has read path 1 and copies operation 2 |2, locked |2 |1 |2 |1
+|The back end has finished operation 1 and copies operation 2 |3 is written |2 or idle |free |2 |2
+|Operation 3 is started, the front end copies it |3, locked |3 |3 |2 |2
+|===
+
+One copy is enough for the back end: the registers keep operation 2 until the back end takes it. So operation 3 can't be
+written before the back end has started operation 2; until then, a write by software or by a command list waits. If the front end has
+finished operation 2 earlier, it is idle in the meantime.
+
+The two tilers take turns: one receives the edges of the next operation while the other still feeds the back end. Each has
+its own copy of the registers and its own SRAMs. With `TILERS` = 1 the front end has to wait until the back end has finished, so
+operations don't overlap.
+
+A clear passes the front end like a path. A resolve needs only the back end: its coverage comes from `vg_resolve` instead of the
+rasteriser.
+
+In the back end, a solid colour skips the mask and shading stages when no mask is used, so up to 64 pixels with the same
+colour are handled in one clock.
+
+<<overlap>> and <<command-lists>> describe both features as software sees them. Comments in the RTL call the engines front part and
+back part.
 
 == Parameters
 
@@ -109,6 +185,7 @@ The pictures don't depend on any of them.
 |WQD |16 |Write address and data FIFOs, lines of 64 bytes, 2 to 128, a power of 2
 |EAW |12 |2^EAW^ edges on the chip; larger shapes go through the edge buffer in memory
 |LANES |16 |Samples per clock and edge in the rasteriser: 8, 16, 32
+|TILERS |2 |Tilers, each with its own SRAMs for edges. 2: front end and back end overlap. 1: they don't; saves 73 KB of SRAM
 |RST_STAGES |2 |Flip-flops of the reset synchroniser, at least 2 (`vg_top` only)
 |===
 
@@ -150,8 +227,8 @@ All signals are synchronous to the rising edge of `clk`, except `rst_n`.
 |s_rresp |out |2 |Always `00` (OKAY)
 |===
 
-There is no `AWPROT` and no `ARPROT`. `s_awready` and `s_wready` depend on `s_awvalid` and `s_wvalid`
-in the same clock: address and data are accepted together, when both are present. A master that
+There is no `AWPROT` and no `ARPROT`. `s_awready` and `s_wready` depend on `s_awvalid`, `s_wvalid`,
+address and data in the same clock: address and data are accepted together, when both are present. A master that
 waits for `s_awready` before it drives `s_wvalid` never gets it; put a register slice in between.
 
 .AXI4-Lite write
@@ -161,9 +238,12 @@ image::axil_write.svg[width=80%]
 image::axil_read.svg[width=80%]
 
 A write can be accepted in every clock. Exceptions: the packed colour registers `CRAMP_COLOR` take
-seven clocks, and a write waits while the previous response hasn't been taken. One read is
-handled at a time and takes three clocks. A read waits for up to two clocks until earlier writes have
-taken effect, so the first `STATUS` read after a start already shows the core busy.
+12 clocks, a write waits while the previous response hasn't been taken, and writes to the registers of an
+operation wait while they are locked (<<overlap>>). This can take as long as the operation in front. One read is
+handled at a time and takes three clocks. A write takes effect after seven clocks (a write to a colour
+ramp stop: eight), a start command after 12. A read waits until all earlier writes have taken effect, so
+the first `STATUS` read after a start already shows the core busy. A write that waits for locked registers
+doesn't hold up reads.
 
 [#axi-signals]
 === AXI4 master: memory
@@ -174,7 +254,7 @@ taken effect, so the first `STATUS` read after a start already shows the core bu
 |m_arvalid |out |1 |Read address valid
 |m_arready |in |1 |Read address accepted
 |m_araddr |out |32 |Read address, aligned to the length of the burst
-|m_arid |out |4 |Client, 0 to 5
+|m_arid |out |4 |Client, 0 to 6
 |m_arlen |out |8 |Beats - 1: 0, 1, 3 or 7
 |m_arsize |out |3 |Always `100` (16 bytes)
 |m_arburst |out |2 |Always `01` (INCR)
@@ -315,6 +395,12 @@ There is no software reset: `SOFT_RESET` has no effect.
 create_clock -name clk -period $period [get_ports clk]
 # The reset input only drives the clear pins of the synchroniser.
 set_false_path -from [get_ports rst_n]
+# Optional: the configuration registers change at least four clocks before they are copied, and
+# the copies at least four clocks before a unit uses them.  The registers are the flip-flops of
+# vg_regs behind cfg, mtx, p_scale, p_bias, rect, gm, g_rho, g_fx, g_fy, g_d, solid_raw, xf_s,
+# xf_b, tcfg, tlvl, tm, tfill_raw and cache_en; the copies are q in every vg_copy of vg_ctx.
+set_multicycle_path 4 -setup -from $config_registers
+set_multicycle_path 3 -hold  -from $config_registers
 ----
 
 Leave the recovery and removal checks from the output of the synchroniser, and from `unit_rst_n` in `vg_core`, to
@@ -327,8 +413,10 @@ RTL doesn't contain one.
 === Rules
 
 * Accesses are 32 bits wide, at addresses that are multiples of 4.
-* Write registers only while the core is idle. A write during an operation changes the drawing, and a
-second start is lost. Only `IRQ_STATUS` and `IRQ_ENABLE` may be written at any time.
+* Registers can be written at any time. A start command locks the registers of the operation until the core has
+copied them; a write to one of them, or another start, waits until then (<<overlap>>). The registers below `0x0020`, from
+`0x0280` to `0x028C`, and from `0x0300` to `0x0310` are never locked.
+* While a command list is in work, software must not write the registers of an operation (<<command-lists>>).
 * The registers keep their values, so only changes need to be written.
 * A register reads back what was last written to its address. Exceptions are marked in the tables.
 * Addresses without a register can be written and read below `0x2000` but have no effect. Addresses from
@@ -353,6 +441,7 @@ writing starts something.
 |0x0120 - 0x01D0 |Gradient, first 16 stops packed
 |0x01E8 - 0x01FC |Image enable, mask layer
 |0x0204 - 0x0278 |Edge buffer, anti-aliasing, solid colour, surface format, colour transformation, coverage buffer
+|0x0280 - 0x028C |Command list
 |0x0300 - 0x0310 |Performance counters, cache switch
 |0x0600 - 0x07FF |32 scissor rectangles
 |0x1000 - 0x13FF |Texture unit 0: image
@@ -369,7 +458,7 @@ writing starts something.
 |0x004 |STATUS |RO |0x00000001 |State of the core, see <<status>>
 |0x008 |IRQ_STATUS |W1C |0 |Events, see <<irq>>
 |0x00C |IRQ_ENABLE |RW |0 |Events that raise `irq`, same bits as `IRQ_STATUS`
-|0x014 |VERSION |RO |0x00010100 |Version of the core
+|0x014 |VERSION |RO |0x00010200 |Version of the core
 |===
 
 [#ctrl]
@@ -387,21 +476,26 @@ writing starts something.
 [cols="1,2m,6",options="header"]
 |===
 |Bit |Name |Description
-|0 |IDLE |1: no operation is running
-|1 |FE_BUSY |Opposite of IDLE
-|2 |BE_BUSY |Opposite of IDLE
-|30 |BUS_ERROR |The last operation was stopped by an AXI error response (<<bus-errors>>). 0 while an operation is running.
-|31 |ERROR |The last operation ended with an error of any kind (<<errors>>). 0 while an operation is running.
+|0 |IDLE |1: no operation runs or waits, and no command list is in work
+|1 |FE_BUSY |The front end is busy, or an operation waits for one of the engines
+|2 |BE_BUSY |The back end is busy
+|3 |REGS_BUSY |The registers are locked: a write to the registers of an operation, or a start, would wait
+|4 |LIST_BUSY |A command list, or its last operation, is in work
+|30 |BUS_ERROR |An AXI error response has stopped the core (<<bus-errors>>). 0 while IDLE is 0.
+|31 |ERROR |An operation ended with an error of any kind (<<errors>>). 0 while IDLE is 0.
 |===
+
+BUS_ERROR and ERROR stand for all operations since the core was idle the last time.
 
 [#irq]
 .IRQ_STATUS, IRQ_ENABLE
 [cols="1,2m,6",options="header"]
 |===
 |Bit |Name |Description
-|0 |DONE |Operation finished, all pixels are in memory
-|1 |FE_DONE |Set together with DONE
+|0 |DONE |An operation has finished, all its pixels are in memory
+|1 |FE_DONE |The registers are free: the next operation can be written without waiting
 |2 |BE_DONE |Set together with DONE
+|3 |LIST_DONE |A command list and all its operations have finished
 |30 |BUS_ERROR |Set together with DONE and ERROR after an AXI error response
 |31 |ERROR |Set together with DONE if there was an error
 |===
@@ -415,6 +509,7 @@ writing starts something.
 |0x024 |SURF_STRIDE |RW |0 |Bytes from one row to the next, signed; a multiple of the pixel size
 |0x028 |SURF_WIDTH |RW |0 |Pixels per row, 0 to 16384
 |0x02C |SURF_HEIGHT |RW |0 |Rows, 0 to 16384
+|0x034 |SURF_LAYOUT |RW |0 |Bit 0 = 1: the surface is stored in tiles, bit 1: the coverage buffer, bit 2: the mask; see <<tiled>>
 |0x224 |SURF_PIXBITS |RW |0x01508888 |Pixel format, see <<pixbits>>
 |0x228 |SURF_PIXSHIFT |RW |0x00081018 |Pixel format, see <<pixshift>>
 |0x22C |SURF_SAMPLES |RW |1 |Colour samples per pixel: 1, 4, 32. The samples of a pixel are stored next to each other like pixels.
@@ -460,6 +555,10 @@ Pixels are little-endian. With 1 or 4 bits per pixel, the first pixel is in the 
 |0x60C + 16n |SCISSOR_RECT(n, 3) |RW |0 |Height; 0 or less: empty
 |0x040 - 0x04C |SCISSOR_X, _Y, _W, _H |RW |0 |Rectangle 0 again. The last write counts.
 |===
+
+The core visits only tiles inside the smallest rectangle around all scissor rectangles. So a clear with a small scissor takes
+the same time on every surface, and the parts of a path outside cost only the time to read and transform them. If the
+rectangles are small and far from each other, one operation for each can be faster than one operation for all.
 
 === Path, transformation, blending
 
@@ -540,9 +639,11 @@ Texture unit u = 0 is the drawn image, u = 1 the pattern paint. The base address
 |+ 0x000 |TEX_PIXBITS |RW |0 |Texel format, see <<pixbits>>
 |+ 0x004 |TEX_PIXSHIFT |RW |0 |Texel format, see <<pixshift>>
 |+ 0x008 |TEX_ORG_X |RW |0 |Offset of the image in its rows, in texels
+|+ 0x00C |TEX_ORG_Y |RW |0 |Bits 2:0: rows above the image in its storage, for level 0
 |+ 0x010 |TEX_TILING |RW |0 |Outside of the image: 0 fill colour, 1 pad, 2 repeat, 3 reflect
 |+ 0x014 |TEX_QUALITY |RW |0 |0 nearest texel, 1 bilinear, 2 elliptical filter on mip levels
 |+ 0x018 |TEX_LEVELS |RW |1 |Number of mip levels, 1 to 15
+|+ 0x01C |TEX_LAYOUT |RW |0 |Bit 0 = 1: all levels are stored in tiles, see <<tiled>>
 |+ 0x020 - 0x040 |TEX_MATRIX(0 - 8) |RW |identity |float; 3x3 matrix, row by row, from surface to texel coordinates of level 0
 |+ 0x044 |TEX_PROJ |RW |0 |Bit 0 = 1: perspective, the last row isn't 0 0 1
 |+ 0x048 - 0x054 |TEX_FILL(0 - 3) |RW |0 |float; fill colour: red, green, blue, alpha, sRGB, not premultiplied
@@ -573,12 +674,25 @@ Texture unit u = 0 is the drawn image, u = 1 the pattern paint. The base address
 |0x278 |COV_RESOLVE |CMD |0 |Any write: paint the coverage buffer and set it to 0
 |===
 
+=== Command list
+
+[cols="7m,10m,4,6m,24",options="header"]
+|===
+|Address |Name |Access |Reset |Description
+|0x280 |LIST_ADDR |RW |0 |Address of the list, a multiple of 64
+|0x284 |LIST_SIZE |RW |0 |Number of entries, 8 bytes each
+|0x288 |LIST_KICK |CMD |0 |Any write: start the list. No effect while a list is in work.
+|0x28C |LIST_POS |RO |0 |Number of entries that the registers have taken so far, 0 at the start of a list
+|===
+
+<<command-lists>> describes the entries.
+
 === Performance counters
 
 [cols="7m,10m,4,6m,24",options="header"]
 |===
 |Address |Name |Access |Reset |Description
-|0x300 |PERF_CYCLES |RW |0 |Clocks during which an operation was running
+|0x300 |PERF_CYCLES |RW |0 |Clocks during which at least one operation was running or waiting
 |0x304 |PERF_EDGES |RW |0 |Edges of all operations
 |0x308 |PERF_CACHE_HIT |RW |0 |Lines found in the texture cache
 |0x30C |PERF_CACHE_MISS |RW |0 |Lines read from memory for the texture cache
@@ -623,6 +737,95 @@ wr(IRQ_STATUS,  0xFFFFFFFF);
 When the interrupt comes, all pixels have been written and acknowledged by the memory. <<caches>> describes
 what to do about caches.
 
+This is the simplest way. With many small operations, use one of the next two: they keep the core
+busy between the operations.
+
+[#overlap]
+=== Overlapping operations
+
+The core works on two operations at a time. The front end reads the path of the next operation, turns it into edges and
+sorts them, while the back end draws the one before. <<engines>> describes how the operations pass the two engines.
+
+.Three operations with overlap
+image::overlap.svg[width=100%]
+
+A start command locks the registers of the operation. Each engine takes its own copy when it is ready for the operation:
+
+* The front end copies the registers as soon as it has read the path of the operation before and a tiler is free.
+* The back end copies them when it has finished the operation before. Until then the locked registers keep the operation for it.
+
+The registers are free (FE_DONE) when the back end has its copy and is set up, so shortly after the operation begins to draw, or
+later if tables for a gradient have to be built. In the figure, operation 2 can be written soon after operation 1 has started, but operation 3 only when
+operation 2 begins to draw. The front end is idle in the meantime.
+
+A tiler belongs to its operation from the start of the front end until all pixels are in memory. That is why there are two: tiler 1 collects
+the edges of operation 2 while tiler 0 still sends those of operation 1 to the back end.
+
+A write to a locked register simply waits, so software can write one operation after the other without looking at the state of the core:
+
+[source,c]
+----
+wr(IRQ_ENABLE, 1);
+for (i = 0; i < n; i++) {
+    wr(FILL_COLOR, op[i].colour);                 /* waits until operation i-1 begins to draw */
+    wr(PATH_ADDR,  op[i].path);    wr(PATH_SIZE, op[i].bytes);
+    wr(CTRL, 1);
+}
+while (!(rd(STATUS) & 1)) {                       /* DONE comes for every operation */
+    wait_for_irq();
+    wr(IRQ_STATUS, 0x7);
+}
+----
+
+A processor that waits for a register write can do nothing else in the meantime. To avoid this, wait for the interrupt FE_DONE, or
+until `STATUS` bit 3 is 0, before the first write; or use a command list.
+
+* The operations have the same effect as if they were done one after the other. An operation is complete in memory before the
+next one begins to draw, so it may read the surface of the one before as an image or as a mask.
+* The front end reads the path early. Don't change a path, or the memory of an image or a mask, until its
+operation has finished.
+* DONE is one bit, not a counter: when it is set, at least one more operation has finished. `STATUS` bit 0 tells when all have.
+* A resolve needs only the back end. The front end can work on the operation behind it in the meantime.
+* Both tilers use the same edge buffer in memory. The core gives it to one operation at a time.
+
+[#command-lists]
+=== Command lists
+
+A command list is a table of register writes in memory. `vg_list` reads it and writes its entries to the registers, one per
+clock, so any number of operations need only one start and one interrupt.
+
+An entry has two 32-bit words: the address of the register, then the value. The entries take effect in order, like
+writes by software: an operation is started by an entry for `CTRL`, `PATH_KICK` or `COV_RESOLVE`, and the entries behind it
+wait until the registers are free.
+
+[source,c]
+----
+uint32_t *p = list;                               /* at a multiple of 64 */
+#define PUT(reg, value)  (*p++ = (reg), *p++ = (value))
+for (i = 0; i < n; i++) {
+    PUT(FILL_COLOR, op[i].colour);
+    PUT(PATH_ADDR,  op[i].path);   PUT(PATH_SIZE, op[i].bytes);
+    PUT(CTRL, 1);
+}
+clean_data_cache(list, p);
+wr(LIST_ADDR,  list);          wr(LIST_SIZE, (p - list) / 2);
+wr(IRQ_ENABLE, 8);                                /* LIST_DONE */
+wr(LIST_KICK,  1);
+wait_for_irq();
+error = rd(STATUS) >> 31;
+wr(IRQ_STATUS, 0xFFFFFFFF);
+----
+
+* The core reads the list in bursts of 64 bytes, up to 4 at a time, so it also reads up to 56 bytes behind the last entry.
+* Don't change the list until LIST_DONE.
+* A list must not write `LIST_KICK`; it would have no effect. It can write all other registers, also `IRQ_STATUS`.
+* While a list is in work, software may read all registers and write those that are never locked. A write to another
+register would land somewhere between the entries of the list.
+* A list with 0 entries only raises LIST_DONE.
+* An error in a path doesn't stop the list. An AXI error response does (<<bus-errors>>).
+
+In the driver, `vg_drv_list_begin()` and `vg_drv_list_end()` collect the calls between them in a list.
+
 === Operations
 
 [cols="1,2,5",options="header"]
@@ -634,8 +837,11 @@ what to do about caches.
 |Resolve |`COV_RESOLVE` = 1 |Paints every pixel of the coverage buffer once and sets the buffer to 0
 |===
 
-With the coverage buffer, overlapping shapes are painted as one. The driver uses this for strokes: it draws the
+With the coverage buffer, overlapping shapes are painted as one. The OpenVG layer uses this for strokes: it draws the
 pieces into the coverage buffer, then resolves with the paint of the stroke.
+
+`SURF_WIDTH`, `SURF_SAMPLES`, `AA_SAMPLES` and the layout of the buffer must be the same for all these draws and for their
+resolve: they decide where the samples of a pixel are and how many of them make up full coverage.
 
 [#path-format]
 === Path format
@@ -687,10 +893,49 @@ to stay within 2^-10^ pixels of the curve. Only very large curves need more than
 |Coverage buffer |4 x width x height |4 |written and read when the coverage buffer is used
 |===
 
+These numbers are for buffers that are stored in rows. <<tiled>> has other rules.
+
 The core reads whole cache lines, so it also reads up to 128 bytes around a buffer; it writes only the bytes
 that belong to the drawing. The coverage buffer must contain 0 before its first use. The edge
 buffer needs no preparation, and nothing in it is kept after an operation. `TILE_LIST_ADDR` must point to
 a valid buffer unless no shape has more than 2^EAW^ edges.
+
+[#tiled]
+=== Tiled layout
+
+By default the surface, the coverage buffer, the mask and the images lie in memory row by row, and two pixels below
+each other are a whole row apart. As an option, each of these buffers can be stored in tiles instead. A tile is
+256 bytes wide and 8 rows high, whatever the pixel format, so it has 64 x 8 pixels of 32 bits. It takes 2 KB
+without a gap: first the 256 bytes of its upper row, then those of the next one. The tiles follow each other from left to
+right and from top to bottom. The address of byte b of row y is
+
+----
+base + (y / 8) * 8 * stride + (b / 256) * 2048 + (y mod 8) * 256 + (b mod 256)
+----
+
+.Switches of the tiled layout
+[cols="3,3,4",options="header"]
+|===
+|Buffer |Switch |Stride
+|Surface |`SURF_LAYOUT` bit 0 |SURF_STRIDE
+|Coverage buffer |`SURF_LAYOUT` bit 1 |4 x width, rounded up to a multiple of 256
+|Mask |`SURF_LAYOUT` bit 2 |MASK_STRIDE
+|Image u, all mip levels |`TEX_LAYOUT` of texture unit u |TEX_LV(l), 1
+|===
+
+* The address of a tiled buffer is a multiple of 2048, its stride a positive multiple of 256.
+* It takes stride x height bytes, where the height is rounded up to a multiple of 8.
+* An image that is a part of another one starts at the tile that contains its first texel; `TEX_ORG_X` and
+`TEX_ORG_Y` are the position of this texel in the tile.
+* The pictures are exactly the same in both layouts.
+
+The layout helps the DRAM: a page that is open holds a compact part of the picture, so more accesses find
+their page open. The caches of the core don't get more hits, because a cache line holds the same pixels in both
+layouts. The tile is as large as one DRAM page of a 16-bit wide DDR3, DDR4 or DDR5 chip.
+<<ddr5>> shows what this does with DDR5 memory.
+
+The driver has a switch for the surface, the pattern image and the mask (`tiled`, `tex_tiled`, `mask_tiled`), and `vg_reg.h` has macros for the stride, the size and the
+address of a byte (`VG_TILED_STRIDE`, `VG_TILED_SIZE`, `VG_TILED_OFFSET`).
 
 [#errors]
 === Errors
@@ -699,32 +944,38 @@ a valid buffer unless no shape has more than 2^EAW^ edges.
 |===
 |Error |Result
 |Illegal path command, or the path ends inside a command |The path ends in front of the command. What was read until then is drawn.
-|More than 262144 edges in one shape |The shape isn't drawn.
+|More than 262144 edges in one shape |This shape and the later ones of the same draw aren't drawn.
 |AXI error response |The operation is stopped, see below.
 |===
 
-All of them set bit 31 of `STATUS` and of `IRQ_STATUS` together with the DONE bits, so `irq` rises if any of
-these bits is enabled. The core can be used again at once.
+All of them set bit 31 of `IRQ_STATUS` together with DONE and BE_DONE, so `irq` rises if any of
+these bits is enabled, and bit 31 of `STATUS`, which can be read when the core is idle. The core can be used again at once.
 
 [#bus-errors]
 === AXI error responses
 
-SLVERR and DECERR, on read data or on a write response, stop the running operation:
+SLVERR and DECERR, on read data or on a write response, stop the core. It gives up all operations that have been started, and
+the command list:
 
 . From the next clock on, no unit can start a new transaction.
 . The core finishes the transactions that are open or already in its FIFOs, as AXI demands. These are at most
 `RQD` reads and `WQD` lines of writes that haven't appeared on the bus yet.
 . All units are reset, except the registers and the register interface. This takes 512 clocks, to clear the winding
 SRAMs.
-. `STATUS` shows IDLE, ERROR and BUS_ERROR. `IRQ_STATUS` gets the bits 0 to 2, 30 and 31, and `irq` rises if one of
-them is enabled.
+. `IRQ_STATUS` gets the bits 0, 2, 30 and 31 once for all these operations, also bit 1, and bit 3 if there was a list. `irq` rises if one
+of them is enabled. `STATUS` shows IDLE, ERROR and BUS_ERROR.
 
 What software has to know:
 
-* All registers keep their values, gradient stops included. The operation can be started again without writing them.
-* The surface contains part of the drawing.
-* If the operation used the coverage buffer, set the buffer to 0 before you use it again.
-* `PERF_EDGES` doesn't count the edges of the stopped operation.
+* All registers keep their values, gradient stops included. If only one operation was started, it can be started again without
+writing them.
+* The surface contains part of the drawing. With overlapping operations, one of them was drawing, the ones behind
+it haven't changed anything.
+* `LIST_POS` tells how many entries of a list were taken. The rest of the list is dropped.
+* Without a list, a register write that was waiting is accepted now. Software that starts operations without looking at the state
+of the core should therefore look for BUS_ERROR in `IRQ_STATUS` at the end, and draw all of them again.
+* If an operation used the coverage buffer, set the buffer to 0 before you use it again. The core has forgotten which part of it is in use.
+* `PERF_EDGES` doesn't count the edges of the stopped operations.
 * The core doesn't record the address of the error. The interconnect or the memory controller usually does.
 
 The core has no timeout: if the memory never answers, the operation never ends, and only `rst_n` helps.
@@ -736,20 +987,20 @@ The texture cache and the mask cache need no action by software:
 
 * *Initialisation:* the valid bits are flip-flops, which the reset clears. The contents of the cache SRAMs after
 power-up don't matter.
-* *Clearing:* every start (draw, clear or resolve) clears all valid bits in one clock. Each operation therefore
-sees the images and masks that are in memory when it starts, and nothing is kept from one operation to the
-next.
+* *Clearing:* all valid bits are cleared in one clock when the back end starts an operation (draw, clear or resolve). The
+operation before is complete in memory at that time, so each operation sees what the earlier ones have drawn, and
+nothing is kept from one operation to the next.
 * *Writing back:* both caches only read. The destination lines in `vg_rop` are written to memory before the operation
 ends.
 
 There is no register to clear the caches. `CACHE_OFF` (0x310) makes every access to the texture cache miss; it is
 meant for measurements. The data cache of the processor is a different matter: clean it before the start for
-everything the core reads, and invalidate it for the surface before the processor reads the result.
+everything the core reads, command lists included, and invalidate it for the surface before the processor reads the result.
 
 [#memory-interface]
 == Memory interface
 
-`vg_axi` joins 6 read clients and 3 write clients. The client number is the AXI ID.
+`vg_axi` joins 7 read clients and 3 write clients. The client number is the AXI ID.
 
 .Read clients, with default parameters
 [cols="1,3,2,2",options="header"]
@@ -761,6 +1012,7 @@ everything the core reads, and invalidate it for the surface before the processo
 |3 |Mask |`MC_LINE`: 64 |256 / `MC_LINE`: 4
 |4 |Texture |`TC_LINE`: 64 |`TC_RD`: 32
 |5 |Destination: surface, or coverage buffer |64 |`DST_RD`: 16
+|6 |Command list |64 |4
 |===
 
 .Write clients
@@ -781,13 +1033,13 @@ the order of the requests, as AXI4 demands.
 * A line that is on its way to memory isn't read again before its write response has arrived.
 * All AXI outputs come from FIFOs. No input reaches an output in the same clock.
 
-The FIFOs are made of flip-flops. With the default parameters they hold about 47 Kbit in `vg_axi`; `TC_RD`, `DST_RD` and
+The FIFOs are made of flip-flops. With the default parameters they hold about 49 Kbit in `vg_axi`; `TC_RD`, `DST_RD` and
 `WQD` change this.
 
 [#srams]
 == SRAMs
 
-.SRAMs with default parameters: 215 KB
+.SRAMs with default parameters: 288 KB
 [cols="1m,3,1,2,1,3",options="header"]
 |===
 |Ports |Contents |Count |Words x bits |Kbit |Remarks
@@ -795,8 +1047,8 @@ The FIFOs are made of flip-flops. With the default parameters they hold about 47
 |tcd_* |Texture cache lines |4 |64 x 512 |128.0 |
 |mct_* |Mask cache tags |1 |8 x 52 |0.4 |write enable per way
 |mcd_* |Mask cache lines |1 |16 x 512 |8.0 |
-|edg_* |Edges |1 |4096 x 125 |500.0 |2^EAW^ words
-|lnk_* |Links of the edge lists |1 |4096 x 21 |84.0 |2^EAW^ words
+|edg_* |Edges |2 |4096 x 125 |1000.0 |2^EAW^ words; one per tiler (`TILERS`)
+|lnk_* |Links of the edge lists |2 |4096 x 21 |168.0 |2^EAW^ words; one per tiler
 |wnd_* |Winding numbers |64 |512 x 16 |512.0 |one per sample, two buffers
 |stp_* |Gradient stops as written |1 |2064 x 33 |66.5 |
 |rmp_* |Gradient intervals |2 |258 x 667 |336.1 |two copies for two reads per clock
@@ -814,8 +1066,17 @@ define it.
 * The contents after power-up don't matter.
 
 To use macros, replace the contents of `vg_sram.sv`, selected by its parameters `W` (bits), `D` (words) and
-`MASK` (write enable per bit), or connect the macros to `vg_core`. The SRAM `dst` needs only a write enable per byte
-if all surfaces have at least 8 bits per pixel.
+`MASK` (write enable per bit), or connect the macros to `vg_core`. The SRAM `dst` needs a write enable per bit for
+all surfaces: strokes set single bits of the coverage buffer.
+
+The parameter `ADDR_LATE` is a hint for macros. It has no effect on the function and is 1 for `lnk` and `rmp`:
+
+* `ADDR_LATE` = 0: the read address comes early in the clock, and logic follows the read data. A macro may take
+the address in the middle of the clock, so the data are there at the beginning of the next one.
+* `ADDR_LATE` = 1: logic in front of the read address needs most of the clock, but the read data only go to
+registers or a short path. The macro takes the address at the end of the clock.
+
+`syn/ram/vg_sram_45.sv` is an example with OpenRAM macros in 45 nm.
 
 == Performance
 
@@ -828,25 +1089,201 @@ read request to the first data, memory accepting one request and 16 bytes per cl
 |Operation |Clocks per pixel
 |Solid colour, opaque |0.25
 |Solid colour, translucent |1.01
-|Linear gradient |1.08
+|Solid colour through a mask |1.10
+|Linear gradient |1.09
 |Radial gradient |2.10
+|===
+
+.Small operations on the same surface
+[cols="4,2",options="header"]
+|===
+|Operation |Clocks
+|Clear, 16 x 16 pixels |266
+|Clear, 1 pixel |187
+|Path over the whole surface, scissor 16 x 16 pixels |351
 |===
 
 .With texture
 [cols="4,2,2,2",options="header"]
 |===
 |Image |Clocks per pixel, cache on |Clocks per pixel, cache off |Texture bytes per pixel, cache on
-|Nearest, 1:1 |1.22 |4.32 |4.0
-|Bilinear, rotated 30° |1.22 |8.82 |7.6
-|Bilinear, rotated 90° |1.54 |6.76 |12.0
+|Nearest, 1:1 |1.09 |4.32 |4.0
+|Bilinear, rotated 30° |1.09 |8.82 |7.6
+|Bilinear, rotated 90° |1.55 |6.76 |12.0
 |Bilinear, reduced 2x |1.67 |8.82 |21.6
 |Bilinear, perspective |2.01 |8.82 |2.7
 |Elliptical filter, rotated 30° |3.59 |16.08 |8.3
-|Elliptical filter, reduced 3x |8.06 |29.20 |22.2
+|Elliptical filter, reduced 3x |7.98 |29.20 |22.2
 |===
 
+Buffers in tiles and buffers in rows take the same number of clocks here if the rows start at a multiple of 64 bytes, because
+the memory of the simulation has a fixed latency. With other addresses, rows take up to 6 % more.
 0.25 clocks per pixel is the limit of a 128-bit bus with 4 bytes per pixel. With a latency of 120 clocks
-the numbers grow by up to 11 %. `rtl/README.md` lists results for other cache and FIFO sizes.
+the numbers grow by up to 13 %. `rtl/README.md` lists results for other cache and FIFO sizes.
+
+The core reads far ahead, so a longer latency costs little time as long as the memory delivers enough bytes per second.
+
+[#ddr5]
+=== DDR5 memory, rows and tiles
+
+The simulation can put a DDR5 memory with its controller behind the AXI master. The table compares buffers in rows with buffers in tiles
+(<<tiled>>) for surfaces 1920 pixels wide and images of 1024 x 1024 texels, with 4 bytes per pixel and a core at 500 MHz.
+
+.DDR5-4800 with 32 and with 16 bits: stored in rows -> stored in tiles
+[cols="12,7,7,6,7,7,6",options="header"]
+|===
+|Operation |32 bits: clocks per pixel |Open page |Activates |16 bits: clocks per pixel |Open page |Activates
+|Solid colour, opaque |0.25 -> 0.25 |85 -> 98 % |-84 % |0.26 -> 0.26 |64 -> 98 % |-95 %
+|Solid colour, translucent |1.00 -> 1.00 |86 -> 97 % |-80 % |1.00 -> 1.00 |75 -> 98 % |-92 %
+|Solid colour through a mask |1.14 -> 1.14 |73 -> 91 % |-68 % |1.17 -> 1.15 |68 -> 92 % |-77 %
+|Linear gradient |1.06 -> 1.06 |75 -> 95 % |-80 % |1.06 -> 1.06 |56 -> 97 % |-93 %
+|Bilinear, 1:1 |1.15 -> 1.15 |59 -> 79 % |-49 % |1.20 -> 1.18 |61 -> 86 % |-64 %
+|Bilinear, rotated 30° |1.22 -> 1.21 |60 -> 79 % |-47 % |1.46 -> 1.41 |47 -> 78 % |-59 %
+|Bilinear, rotated 90° |1.56 -> 1.56 |68 -> 88 % |-62 % |1.85 -> 1.76 |52 -> 89 % |-78 %
+|Bilinear, reduced 2x |1.73 -> 1.71 |54 -> 71 % |-38 % |1.92 -> 1.97 |40 -> 73 % |-56 %
+|Elliptical filter, reduced 3x |8.14 -> 8.13 |58 -> 68 % |-24 % |8.18 -> 8.17 |47 -> 66 % |-37 %
+|Khronos tiger, 1024 wide (million clocks) |4.18 -> 4.17 |84 -> 88 % |-24 % |4.43 -> 4.41 |79 -> 90 % |-49 %
+|===
+
+_Open page_ is the share of the DRAM bursts that find their page open. _Activates_ is the change of the number of pages that the memory has to open.
+
+* Tiles save the memory work: it opens 24 to 95 % fewer pages.
+* The core hardly gets faster, because it has many reads on their way at once, and the controller opens pages in other banks while it
+transfers data. The time changes by less than 1 % with 32 bits, and by -4.5 to +2.6 % with 16 bits.
+* So choose tiles to save DRAM energy, or to leave the memory more time for other masters. Neither has been measured. With DDR5, don't expect
+them to make a core faster that has the memory for itself. With DDR4 and LPDDR5, images that are rotated by 30° or reduced take 5 to 11 % less time (<<tile-shapes>>).
+* With 16 bits (9.6 GB/s) images take up to 33 % more time than with a fixed latency of 40 clocks, with 32 bits (19.2 GB/s) up to 11 %.
+
+The model has one channel with chips of 16 Gbit and 16 bits, speed bin 4800B, queues for 64 reads and 64 writes, and a refresh of all banks every
+3.9 µs. Requests to open pages go first, and neighbouring addresses use all bank groups. Controller, PHY and bus add 40 ns to a read. With queues of 16
+entries the picture is the same.
+
+The same measurements with Ramulator 2, a DRAM simulator with a controller of its own, confirm this. Its numbers below cover two ways to choose
+the next request: open pages first, and whatever is ready first.
+
+.Buffers in tiles compared with buffers in rows, range over 11 operations and the tiger
+[cols="8,5,5,5,5",options="header"]
+|===
+|Memory |This model: time |Activates |Ramulator 2: time |Activates
+|DDR5-4800, 32 bits |-0.8 to 0.0 % |-84 to -24 % |-0.8 to 0.0 % |-85 to -22 %
+|DDR5-4800, 16 bits |-4.5 to +2.6 % |-95 to -37 % |-1.2 to +2.9 % |-95 to -37 %
+|DDR5-4800, 16 bits, neighbouring addresses in one bank group |-22.6 to +2.1 % |-85 to -53 % |-22.7 to +4.1 % |-87 to -55 %
+|===
+
+The one large gain, 23 % for the solid opaque colour, needs a controller that keeps neighbouring addresses in one bank group. Even with tiles, that
+colour is slower there than with addresses that use all bank groups. The core is up to 14 % faster with the controller of Ramulator, partly
+because that one writes as soon as no read is waiting.
+
+[#tile-shapes]
+==== Other tile shapes
+
+The core has one shape of tile, 256 bytes and 8 rows. The simulation can show the memory other shapes: it moves every address
+on its way from the core to the memory, while the core and its caches go on with their own tiles. So the tables show what pages and
+banks make of a shape. They don't show a core that was built for it. Pictures have 4 bytes per pixel, so 64 bytes are 16 pixels. All memories have the
+controller of Ramulator 2, which prefers open pages.
+
+<<<
+
+.Time with tiles compared with rows, in %: mean of 11 operations and the tiger (worst of them)
+[cols="4,4,4,5,4,4",options="header"]
+|===
+|Tile: bytes x rows |DDR5-4800, 32{nbsp}bits |DDR5-4800, 16{nbsp}bits |DDR5-4800, 16{nbsp}bits, one bank group |DDR4-3200, 32{nbsp}bits |LPDDR5-6400, 16{nbsp}bits
+|Rows: clocks per pixel, without the tiger |1.46 |1.51 |1.59 |1.52 |1.52
+|64 x 4 |0.0 (+0.6) |+0.4 (+2.5) |+1.3 (+6.5) |-1.0 (+0.3) |-0.5 (+0.2)
+|64 x 16 |-0.2 (+0.1) |-0.8 (0.0) |-4.7 (+0.8) |-2.3 (+1.3) |-2.3 (0.0)
+|128 x 8 |-0.2 (0.0) |-0.2 (+1.5) |-1.6 (+4.1) |-1.6 (+0.5) |-1.4 (0.0)
+|256 x 4 |-0.1 (0.0) |+0.3 (+2.0) |+1.3 (+6.5) |-1.0 (+0.3) |-0.8 (+1.0)
+|64 x 32 |-0.2 (0.0) |-1.0 (+2.1) |-5.0 (+1.8) |-2.1 (+3.7) |-2.4 (+3.4)
+|128 x 16 |-0.1 (+0.2) |-0.9 (0.0) |-4.7 (+0.8) |-2.3 (+1.3) |-2.2 (+0.8)
+|*256 x 8* |-0.2 (0.0) |-0.2 (+1.5) |-1.6 (+4.1) |-1.6 (+0.5) |-1.4 (0.0)
+|128 x 32 |-0.1 (+0.6) |-1.0 (+2.9) |-3.2 (+2.4) |-2.1 (+3.7) |-2.2 (+4.3)
+|256 x 16 |-0.1 (+0.2) |-0.9 (0.0) |-0.4 (+4.6) |-2.3 (+1.3) |-2.2 (+0.8)
+|512 x 8 |-0.2 (0.0) |-0.2 (+1.5) |-3.4 (+0.2) |-1.6 (+0.5) |-1.4 (0.0)
+|===
+
+"One bank group" means that neighbouring addresses stay in one page instead of using all bank groups.
+
+.Pages opened with tiles compared with rows, in %, mean of 11 operations and the tiger
+[cols="4,4,4,5,4,4",options="header"]
+|===
+|Tile: bytes x rows |DDR5-4800, 32{nbsp}bits |DDR5-4800, 16{nbsp}bits |DDR5-4800, 16{nbsp}bits, one bank group |DDR4-3200, 32{nbsp}bits |LPDDR5-6400, 16{nbsp}bits
+|64 x 4 |-31 |-54 |-65 |-54 |-53
+|64 x 16 |-51 |-72 |-59 |-73 |-72
+|128 x 8 |-52 |-75 |-73 |-74 |-75
+|256 x 4 |-40 |-53 |-65 |-54 |-51
+|64 x 32 |-48 |-64 |-24 |-63 |-64
+|128 x 16 |-47 |-72 |-59 |-73 |-72
+|*256 x 8* |-59 |-75 |-73 |-74 |-75
+|128 x 32 |-44 |-63 |-61 |-63 |-63
+|256 x 16 |-53 |-72 |-73 |-73 |-72
+|512 x 8 |-59 |-75 |-66 |-74 |-75
+|===
+
+.Operations that depend on the shape: time compared with rows, in %
+[cols="6,3,3,3,3,3,3",options="header"]
+|===
+|Operation |DDR4: 256{nbsp}x{nbsp}8 |DDR4: 128{nbsp}x{nbsp}16 |DDR4: 64{nbsp}x{nbsp}32 |LPDDR5: 256{nbsp}x{nbsp}8 |LPDDR5: 128{nbsp}x{nbsp}16 |LPDDR5: 64{nbsp}x{nbsp}32
+|Bilinear, rotated 30° |-5.9 |-9.9 |-9.8 |-5.7 |-6.9 |-9.0
+|Bilinear, rotated 90° |-1.2 |-3.1 |-3.1 |-0.3 |-3.5 |-2.2
+|Bilinear, reduced 2x |-11.1 |-14.3 |-14.2 |-5.5 |-11.8 |-14.3
+|Khronos tiger, 1024 wide |-0.1 |+1.3 |+3.7 |-0.9 |+0.8 |+3.4
+|===
+
+* With DDR5 and 32 bits (19.2 GB/s) tiles of any shape change the time by about 1 % at most.
+* On the slower memories tiles of 16 rows are the best choice for time: 1 to 5 % faster than rows on average, and at most 1.3 % slower
+in any operation, if a tile isn't larger than a page. The gain comes from images that are rotated or reduced.
+* 32 rows make some images faster still, but the tiger up to 4 % slower. Tiles of 4 rows gain little or nothing.
+* The shape of the core, 256 x 8, opens the fewest pages or nearly so. It is 0 to 3 % slower than 128 x 16, which has the same 2 KB.
+* The number of rows counts more than the width, because the tiles beside each other fill up the page. With DDR4 the results of
+64 x 16, 128 x 16 and 256 x 16 are the same.
+
+The simulator's own model of DDR5 (`make rtl-tiles` without Ramulator) gives the same order, with a gain of up to 7 % on average in the slowest memory.
+
+=== Many small operations
+
+Drawings with many small shapes depend on the number of edges, and on how well the operations overlap. The Khronos tiger, filled
+and stroked, has 383 operations:
+
+.Khronos tiger, thousands of clocks
+[cols="3,2,2,2",options="header"]
+|===
+|Size in pixels |One operation at a time |Command list |Saved
+|512 x 663 |2270 |2011 |11 %
+|128 x 166 |877 |732 |17 %
+|64 x 83 |577 |478 |17 %
+|===
+
+These are the clocks of the core alone. One operation at a time also costs the time software needs from the
+interrupt to the next start, 383 times; with a command list this time disappears. Register writes without waiting for the operations
+are as fast as a list if the processor keeps up. 2.01 million clocks are 4.0 ms at 500 MHz.
+
+[#text]
+=== Text
+
+.Clocks per glyph, Arial, 16-bit DDR5-4800, command lists of 16 operations
+[cols="4,1,1,1,1,1",options="header"]
+|===
+|Glyph size in pixels |12 |16 |24 |48 |96
+|Outline filled |197 |230 |302 |669 |1882
+|Bitmap copied from memory |496 |534 |653 |1312 |3814
+|===
+
+Filling a glyph takes about half the time of copying its bitmap or less, so the glyph cache of the driver holds outlines.
+They also suit every position, colour and matrix.
+
+Two things decide the speed:
+
+* Software cuts the curves into lines that are at most 1/16 pixel away. The core can divide curves itself, but to 1/1024 pixel, which
+gives many more edges than text needs.
+* Every glyph ends with the flush command (<<path-format>>), so it is a shape of its own. Without these marks the core looks at the edges of all glyphs in every row
+and becomes up to 40 times slower.
+
+The driver does both. In `make freetype` on an Apple M4 the processor spends 11 µs per glyph without the cache, most of it for hinting,
+and less than 1 µs with it.
+
+The renderer module starts the core once for each glyph and waits for it, so it is slower than whole lines of text, but FreeType's own caches then keep the bitmap.
+FreeType computes the exact area of a pixel that is covered, the core counts 8 or 32 samples: the bitmaps have the same size and
+position, but not the same bytes. There is no LCD mode.
 
 == Integration
 
@@ -871,14 +1308,46 @@ C headers by `rtl/gen_rom_pkg.py`; don't edit it.
 
 The simulation runs the C reference model next to the RTL and compares every byte of every operation.
 
+The conformance tests come unchanged from https://github.com/KhronosGroup/OpenVG-CTS[KhronosGroup/OpenVG-CTS]; `make cts-setup`
+gets them. The C model passes all of them with the limits of the suite, against pictures of the Khronos reference
+implementation. The pictures published with the suite were all made without anti-aliasing: the C model matches them in all
+configurations without it, but not in 4,476 of the 114,304 answers with it.
+
 [cols="2,5",options="header"]
 |===
 |Command |Test
-|`make rtl-check` |Lint, unit tests, example programs, random operations; in half of the random runs the core is reset during operations, in half of them the memory answers with errors
-|`make rtl-configs` |Random operations with five other sets of parameters
+|`make rtl-check` |Lint, unit tests, example programs, random operations; in half of the random runs the core is reset during operations, in half of them the memory answers with errors; the same with overlapping operations, and with buffers in the tiled layout
+|`make rtl-ddr5` |The DDR5 model against its timing rules, then the measurements of <<ddr5>>
+|`make rtl-ramulator` |The same with Ramulator 2 as the memory; both models check each other's commands
+|`make rtl-tiles` |The measurements of <<tile-shapes>>; every operation is compared with the C model
+|`make freetype` |The FreeType adapter, its cache and the renderer module: their rules without the core, then a page of text and glyph bitmaps on the C model. FreeType must be installed
+|`make rtl-freetype` |The same pictures on the RTL, one operation at a time and as command lists; every operation is compared with the C model
+|`make rtl-configs` |Random operations with six other sets of parameters, one at a time and overlapping, in rows and in tiles
 |`make rtl-test TEST=A10101` |One Khronos conformance test on the C model and on the RTL
 |`make rtl-cts` |All conformance tests in all 48 configurations
+|`make rtl-cts BATCH=16` |The same with overlapping operations, up to 16 in a command list
+|`make rtl-cts TILED=1` |The same with all buffers of the RTL in the tiled layout, those of the C model in rows
 |===
+
+==== Assertions
+
+Nearly every module ends with a block of SystemVerilog assertions, about 500 in the source. They exist only if
+`VG_ASSERT` is defined. All simulations above define it; synthesis doesn't, and gets the same logic as without them.
+`CHECKS=0` leaves them out of a simulation, which then runs about twice as fast.
+
+[cols="1,5",options="header"]
+|===
+|Kind |What is checked
+|Protocol |At every stream between two units a valid word stays, unchanged, until it is taken. At the AXI4 and AXI4-Lite ports: length, size and alignment of the bursts, order per ID, `last`, one response per request, on both sides of the port
+|Pipeline |FIFOs give back their words in order, delay lines after the right number of clocks. Units that work in step stay in step. The configuration of a unit doesn't change while the unit works. The core doesn't hang
+|Completeness |What goes in comes out: edges, tiles, pixels, items, texels, cache lines, bytes written to memory, register writes of a command list. No unit is at rest while something is missing. A cache returns the line that was asked for
+|Range |States, pointers and counters; colours up to 1.0, premultiplied colours up to alpha; filter weights that add up to 1.0; texels inside of the mip level, pixels inside of the surface and the scissor
+|Arithmetic |Products, quotients, remainders and roots against the exact value; no division by 0; no sum or cast loses a bit that is needed; no counter wraps
+|===
+
+A failed assertion prints the clock, its path and a message, and the test fails. The assertions also check the
+other side of the AXI ports, so they help to find mistakes in the interconnect: define `VG_ASSERT` and add `rtl/`
+to the include path of the simulator.
 
 The reset synchroniser has a unit test that asserts and releases reset in every phase of the clock.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fallback CTS answer-tree comparator used by sw/cts/Makefile.
+"""Fallback CTS answer-tree comparator used by sw/scripts/Makefile.
 
 Compares files under two directories by relative path and exact byte content.
 Returns 0 when both trees match exactly; otherwise returns 1.

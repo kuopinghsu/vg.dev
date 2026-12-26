@@ -1,5 +1,5 @@
 /*
- * vg_core.c - integer-only model of the OpenVG accelerator core.
+ * vg_core.c - integer-only model of the Tessara-VG core.
  *
  * Blocks, in pipeline order:
  *   path front end   float->fixed, transform, curve and arc flattening
@@ -219,6 +219,22 @@ static inline uint32_t mem_rd(const uint8_t *row, int x, int l2bpp)
     }
 }
 
+/* Where row y starts, for mem_rd() and mem_wr() of item *x.  In the tiled layout it is the
+ * part of the row inside one tile, and *x becomes the position in it (VG_REG_SURF_LAYOUT). */
+static inline int64_t row_ofs(int tiled, int64_t stride, int y, int l2bpp, int *x)
+{
+    if (!tiled) return y * stride;
+    int64_t bit = (int64_t)*x << l2bpp;
+    *x = (int)(bit & 2047) >> l2bpp;
+    return VG_TILED_OFFSET(stride, bit >> 11 << 8, y);
+}
+
+static inline uint32_t *cov_word(const vg_core_t *c, int x, int y)
+{
+    int64_t o = row_ofs(c->cov_tiled, c->cov_tiled ? VG_TILED_STRIDE(c->w * 4) : (uint32_t)c->w * 4, y, 5, &x);
+    return c->cov + o / 4 + x;
+}
+
 static inline void mem_wr(uint8_t *row, int x, int l2bpp, uint32_t v)
 {
     int s;
@@ -287,7 +303,8 @@ static void texel(const vgc_tex_t *t, int u, int v, int level, vgc_col_t *c)
         break;
     }
     if (!level) { u += t->orgx; v += t->orgy; }
-    unpack(c, mem_rd(l->base + (int64_t)v * l->stride, u, t->fmt.l2bpp), &t->fmt);
+    int64_t o = row_ofs(t->tiled, l->stride, v, t->fmt.l2bpp, &u);
+    unpack(c, mem_rd(l->base + o, u, t->fmt.l2bpp), &t->fmt);
     premul(c);
 }
 
@@ -609,19 +626,19 @@ static void blend(int mode, const vgc_col_t *s, int32_t ar, int32_t ag, int32_t 
 /* One covered pixel: cov is U1.16 coverage, smask the covered samples. */
 static void pixel(vg_core_t *c, int x, int y, uint32_t cov, uint32_t smask)
 {
-    uint8_t *row = c->surf + (int64_t)y * c->surf_stride;
     vgc_col_t s, d, r;
     int32_t ar, ag, ab;
 
     if (c->mask_en) {
-        const uint8_t *m = c->mask + (int64_t)y * c->mask_stride;
+        int mi = x * c->ns;
+        const uint8_t *m = c->mask + row_ofs(c->mask_tiled, c->mask_stride, y, c->ns == 1 ? c->mask_l2 : 0, &mi);
         if (c->ns == 1) {
-            uint32_t mx = (1u << (1 << c->mask_l2)) - 1, v = mem_rd(m, x, c->mask_l2);
+            uint32_t mx = (1u << (1 << c->mask_l2)) - 1, v = mem_rd(m, mi, c->mask_l2);
             cov = (uint32_t)(((uint64_t)cov * v + mx / 2) / mx);
             if (!v || !cov) return;
         } else {
             uint32_t v = 0;
-            for (int i = 0; i < c->ns; i++) v |= mem_rd(m, x * c->ns + i, 0) << i;
+            for (int i = 0; i < c->ns; i++) v |= mem_rd(m, mi + i, 0) << i;
             smask &= v;
             if (!smask) return;
         }
@@ -632,6 +649,7 @@ static void pixel(vg_core_t *c, int x, int y, uint32_t cov, uint32_t smask)
     for (int i = 0; i < c->ns; i++) {
         if (c->ns > 1 && !(smask >> i & 1)) continue;
         int sx = x * c->ns + i;
+        uint8_t *row = c->surf + row_ofs(c->surf_tiled, c->surf_stride, y, c->sfmt.l2bpp, &sx);
         uint32_t raw = mem_rd(row, sx, c->sfmt.l2bpp), out;
         if (c->memo && raw == c->memo_d && cov == c->memo_cov) out = c->memo_out;
         else {
@@ -705,7 +723,7 @@ static uint64_t scissor_row(const vg_core_t *c, int x, int y)
 static void emit(vg_core_t *c, int x, int y, uint32_t m, uint32_t cov)
 {
     VG_PIXEL_HOOK(c, x, y, m, cov);
-    if (c->sink) c->cov[(int64_t)y * c->w + x] |= m;
+    if (c->sink) *cov_word(c, x, y) |= m;
     else pixel(c, x, y, cov, m);
 }
 
@@ -718,8 +736,8 @@ static uint32_t coverage(const vg_core_t *c, uint32_t m)
 }
 
 /* Rasterise one 64x8 tile.  ids==0: the edges 0..n-1 are used directly.
- * carry[] holds the winding at the left border, i.e. everything to the left. */
-static void tile(vg_core_t *c, int tx, int ty, const uint32_t *ids, uint32_t n,
+ * carry[] holds the winding at the left border, i.e. everything to the left; tx0 is the first tile. */
+static void tile(vg_core_t *c, int tx, int ty, int tx0, const uint32_t *ids, uint32_t n,
                  int xs, int xe, int ys, int ye)
 {
     int X = tx * VG_TILE_W, rule = c->even_odd ? 1 : -1;
@@ -734,7 +752,7 @@ static void tile(vg_core_t *c, int tx, int ty, const uint32_t *ids, uint32_t n,
                 int32_t sy = yc + c->sy[s];
                 if (sy < e->y0 || sy >= e->y1) continue;
                 int64_t p = first_px(e, sy, c->sx[s]) - X;
-                if (p < 0) { if (tx) continue; p = 0; }     /* counted by the tile it crosses */
+                if (p < 0) { if (tx != tx0) continue; p = 0; }      /* counted by the tile it crosses */
                 if (p >= VG_TILE_W) continue;
                 c->delta[p][s] = (int16_t)(c->delta[p][s] + e->dir);
                 touched |= (uint64_t)1 << p;
@@ -757,8 +775,9 @@ static void tile(vg_core_t *c, int tx, int ty, const uint32_t *ids, uint32_t n,
     }
 }
 
-/* Range of tile columns that edge e can cross inside tile row ty. */
-static int edge_cols(const vg_core_t *c, const vgc_edge_t *e, int ty, int last, int *t0, int *t1)
+/* Range of tile columns, first to last, that edge e can cross inside tile row ty.  Left of the first
+ * one it counts for that one. */
+static int edge_cols(const vg_core_t *c, const vgc_edge_t *e, int ty, int first, int last, int *t0, int *t1)
 {
     int64_t xa = e->x0, xb = e->x1;
     int64_t dy = (int64_t)e->y1 - e->y0, dx = xb - xa;
@@ -771,7 +790,7 @@ static int edge_cols(const vg_core_t *c, const vgc_edge_t *e, int ty, int last, 
     (void)c;
     lo = lo < 0 ? 0 : lo / VG_TILE_W; hi = hi < 0 ? 0 : hi / VG_TILE_W;
     if (lo > last) return 0;
-    *t0 = (int)lo; *t1 = hi > last ? last : (int)hi;
+    *t0 = lo < first ? first : (int)lo; *t1 = hi < first ? first : hi > last ? last : (int)hi;
     return 1;
 }
 
@@ -781,13 +800,14 @@ static int shape_fill(vg_core_t *c)
     VG_SHAPE_HOOK(c);
     if (!c->n_edge || (c->error & VGC_EDGE_OVERFLOW)) { shape_reset(c); return VGC_OK; }
     /* Pixel range.  Samples reach up to 0.75 pixel from the centre, so a fill also touches
-     * the pixel before its first one.  Stroke pieces (sink) stay tight, like the reference. */
+     * the pixel before its first one.  Stroke pieces (sink) stay tight, like the reference.
+     * Nothing outside the area of the operation is visited. */
     int pre = !c->sink;
-    int xs = imax(0, (c->bx0 >> VG_VF) - pre), xe = imin(c->w, imax((c->bx1 >> VG_VF) + 1, pre));
-    int ys = imax(0, (c->by0 >> VG_VF) - pre), ye = imin(c->h, imax((c->by1 >> VG_VF) + 1, pre));
-    if (xs < xe && ys < ye && c->scissor_n != 0) {
-        int tx1 = (xe - 1) / VG_TILE_W, ty0 = ys / VG_TILE_H, ty1 = (ye - 1) / VG_TILE_H;
-        int nx = tx1 + 1, ny = ty1 - ty0 + 1, direct = c->n_edge <= VG_DIRECT;
+    int xs = imax(c->ax0, (c->bx0 >> VG_VF) - pre), xe = imin(c->ax1, imax((c->bx1 >> VG_VF) + 1, pre));
+    int ys = imax(c->ay0, (c->by0 >> VG_VF) - pre), ye = imin(c->ay1, imax((c->by1 >> VG_VF) + 1, pre));
+    if (xs < xe && ys < ye) {
+        int tx0 = xs / VG_TILE_W, tx1 = (xe - 1) / VG_TILE_W, ty0 = ys / VG_TILE_H, ty1 = (ye - 1) / VG_TILE_H;
+        int nx = tx1 - tx0 + 1, ny = ty1 - ty0 + 1, direct = c->n_edge <= VG_DIRECT;
         if (!direct) {
             /* pass 1: count, pass 2: store */
             uint32_t *h = c->tile_head, nt = (uint32_t)(nx * ny), sum = 0;
@@ -799,9 +819,9 @@ static int shape_fill(vg_core_t *c)
                     int b = imin(((e->y1 + VONE) >> VG_VF) / VG_TILE_H, ty1), t0, t1;
                     if (e->y1 + VONE < 0) continue;
                     for (int ty = a; ty <= b; ty++) {
-                        if (!edge_cols(c, e, ty, tx1, &t0, &t1)) continue;
+                        if (!edge_cols(c, e, ty, tx0, tx1, &t0, &t1)) continue;
                         for (int tx = t0; tx <= t1; tx++) {
-                            uint32_t *q = &h[(ty - ty0) * nx + tx];
+                            uint32_t *q = &h[(ty - ty0) * nx + tx - tx0];
                             if (pass) c->tile_ids[--*q] = i;
                             else ++*q;
                         }
@@ -817,10 +837,10 @@ static int shape_fill(vg_core_t *c)
         for (int ty = ty0; ty <= ty1; ty++) {
             for (int i = 0; i < VG_TILE_H; i++)
                 for (int s = 0; s < VG_MAX_SMP; s++) c->carry[i][s] = 0;
-            for (int tx = 0; tx <= tx1; tx++) {
-                const uint32_t *h = &c->tile_head[(ty - ty0) * nx + tx];
-                if (direct) tile(c, tx, ty, 0, c->n_edge, xs, xe, ys, ye);
-                else        tile(c, tx, ty, c->tile_ids + h[0], h[1] - h[0], xs, xe, ys, ye);
+            for (int tx = tx0; tx <= tx1; tx++) {
+                const uint32_t *h = &c->tile_head[(ty - ty0) * nx + tx - tx0];
+                if (direct) tile(c, tx, ty, tx0, 0, c->n_edge, xs, xe, ys, ye);
+                else        tile(c, tx, ty, tx0, c->tile_ids + h[0], h[1] - h[0], xs, xe, ys, ye);
             }
         }
         if (c->sink) {
@@ -1059,7 +1079,8 @@ static void tex_setup(vg_core_t *c, int u)
     vgc_tex_t *t = &c->tex[u];
     const uint32_t *r = &c->rf[VG_REG_TEX(u, 0) / 4];
     fmt_decode(&t->fmt, r[VG_TEX_PIXBITS / 4], r[VG_TEX_PIXSHIFT / 4]);
-    t->orgx = (int)r[VG_TEX_ORG_X / 4]; t->orgy = 0;
+    t->orgx = (int)r[VG_TEX_ORG_X / 4]; t->orgy = (int)(r[VG_TEX_ORG_Y / 4] & 7);
+    t->tiled = (int)(r[VG_TEX_LAYOUT / 4] & 1);
     t->tiling = (int)(r[VG_TEX_TILING / 4] & 3);
     t->quality = (int)(r[VG_TEX_QUALITY / 4] & 3);
     t->levels = imin(imax((int)r[VG_TEX_LEVELS / 4], 1), VG_MAX_MIP);
@@ -1098,12 +1119,36 @@ static void ramp_setup(vg_core_t *c)
     ramp_integrate(c, 0, GONE, 1, c->ramp_avg);
 }
 
+/* The part of the surface that the operation can draw to: the smallest rectangle around all scissor
+ * rectangles, cut to the surface.  Empty ones and those left of or above the surface don't count. */
+static void area_setup(vg_core_t *c)
+{
+    int64_t x0 = 0, y0 = 0, x1 = VG_MAX_DIM, y1 = VG_MAX_DIM;
+    if (c->scissor_n >= 0) {
+        x0 = y0 = VG_MAX_DIM; x1 = y1 = 0;
+        for (int i = 0; i < c->scissor_n; i++) {
+            const int32_t *r = c->scis[i];
+            int64_t a = r[0], b = r[1], e = a + r[2], f = b + r[3];
+            if (r[2] <= 0 || r[3] <= 0 || e <= 0 || f <= 0 || a >= VG_MAX_DIM || b >= VG_MAX_DIM) continue;
+            if (a < x0) x0 = a < 0 ? 0 : a;
+            if (b < y0) y0 = b < 0 ? 0 : b;
+            if (e > x1) x1 = e;
+            if (f > y1) y1 = f;
+        }
+    }
+    c->ax0 = (int)x0; c->ax1 = x1 < c->w ? (int)x1 : c->w;
+    c->ay0 = (int)y0; c->ay1 = y1 < c->h ? (int)y1 : c->h;
+}
+
 static void setup(vg_core_t *c)
 {
     const uint32_t *r = c->rf;
     c->error = 0; c->memo = 0; c->perf_edges = 0;
     c->w = imin((int)r[VG_REG_SURF_WIDTH / 4], VG_MAX_DIM); c->h = imin((int)r[VG_REG_SURF_HEIGHT / 4], VG_MAX_DIM);
     fmt_decode(&c->sfmt, r[VG_REG_SURF_PIXBITS / 4], r[VG_REG_SURF_PIXSHIFT / 4]);
+    c->surf_tiled = (r[VG_REG_SURF_LAYOUT / 4] & VG_LAYOUT_SURF) != 0;
+    c->cov_tiled = (r[VG_REG_SURF_LAYOUT / 4] & VG_LAYOUT_COV) != 0;
+    c->mask_tiled = (r[VG_REG_SURF_LAYOUT / 4] & VG_LAYOUT_MASK) != 0;
     c->ns = (int)r[VG_REG_SURF_SAMPLES / 4];
     c->sink = (int)r[VG_REG_RASTER_SINK / 4] & 1;
     c->even_odd = r[VG_REG_FILL_RULE / 4] == VG_REG_FILL_EVEN_ODD;
@@ -1111,6 +1156,7 @@ static void setup(vg_core_t *c)
     c->scissor_n = r[VG_REG_SCISSOR_EN / 4] & 1 ? imin((int)r[VG_REG_SCISSOR_COUNT / 4], VG_MAX_SCISSOR) : -1;
     for (int i = 0; i < VG_MAX_SCISSOR; i++)
         for (int k = 0; k < 4; k++) c->scis[i][k] = (int32_t)r[VG_REG_SCISSOR_RECT(i, k) / 4];
+    area_setup(c);
 
     if (c->ns == 32)     samples(c, rom_smp_ms32_x, rom_smp_ms32_y, 0, 32);
     else if (c->ns == 4) samples(c, rom_smp_ms4_x, rom_smp_ms4_y, 0, 4);
@@ -1186,7 +1232,7 @@ int vgc_resolve(vg_core_t *c)
     setup(c);
     for (int y = c->cy0; y < c->cy1; y++)
         for (int x = c->cx0; x < c->cx1; x++) {
-            uint32_t *p = &c->cov[(int64_t)y * c->w + x], m = *p;
+            uint32_t *p = cov_word(c, x, y), m = *p;
             if (!m) continue;
             *p = 0;                             /* read and clear */
             pixel(c, x, y, (uint32_t)__builtin_popcount(m) * (WONE / (uint32_t)c->smp_n), m);

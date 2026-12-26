@@ -1,5 +1,5 @@
 /*
- * vg_core.h - integer-only model of the OpenVG accelerator core.
+ * vg_core.h - integer-only model of the Tessara-VG core.
  *
  * vg_core.c is the reference for the RTL.  Rules for everything in that file
  * (checked by rtl_check.sh):
@@ -115,6 +115,7 @@ typedef struct {                /* texture unit, decoded once per draw */
     vgc_fmt_t   fmt;
     vgc_level_t lv[VG_MAX_MIP];
     int         levels, orgx, orgy, tiling, quality, proj;
+    int         tiled;          /* memory layout, see VG_REG_SURF_LAYOUT      */
     int64_t     m[9];           /* S.MF */
     vgc_col_t   fill;
     int         ewa_valid;      /* filter shape is constant for affine maps */
@@ -137,7 +138,7 @@ typedef struct {
     const uint8_t  *path;
     uint32_t        path_size;
     const uint8_t  *tex_ptr[2][VG_MAX_MIP];
-    uint32_t       *cov;        /* width*height sample masks                  */
+    uint32_t       *cov;        /* width*height sample masks (more if tiled)  */
     vgc_edge_t     *edge;       /* VG_MAX_EDGES entries                       */
     uint32_t       *tile_head;  /* tiles+1 entries                            */
     uint32_t       *tile_ids;
@@ -146,7 +147,9 @@ typedef struct {
 
     /* ---- per-draw state ---- */
     int      w, h, ns, smp_n, sink, even_odd, blend, scissor_n;
+    int      surf_tiled, cov_tiled, mask_tiled;
     int32_t  scis[VG_MAX_SCISSOR][4];
+    int      ax0, ay0, ax1, ay1;            /* area that all of them lie in: nothing else is visited */
     int32_t  sx[VG_MAX_SMP], sy[VG_MAX_SMP], sw[VG_MAX_SMP], smp_r;
     int      gaussian;
     vgc_fmt_t sfmt;
