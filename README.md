@@ -51,7 +51,6 @@ This project isn't a product certified by Khronos. OpenVG is a trademark of the 
 | `sw/ri/` | reference implementation by Khronos |
 | `sw/OpenVG-CTS/` | conformance tests by Khronos: a link (git submodule) to [KhronosGroup/OpenVG-CTS](https://github.com/KhronosGroup/OpenVG-CTS); the folder `1.1_CTS` is used, unchanged |
 | `sw/scripts/` | our build of these tests and the scripts that compare and score their answers |
-| `sw/cts.old/` | the copy of the tests used before; nothing needs it any more |
 | `testbench/` | unit tests, and the simulation of the core next to the C model |
 | [`syn/`](syn/README.md) | synthesis, place and route, design rule check with open-source tools |
 | `docs/` | datasheet, OpenVG specification |
@@ -120,7 +119,6 @@ These parts are the work of others. The LGPL doesn't apply to them; they keep th
 | `sw/ri/` | Khronos Group, [permissive licence](sw/ri/license.txt); the path data of the tiger is under the GNU GPL, version 2 |
 | `sw/examples/07_tiger/`: `main.c`, `tiger.c`, `tiger.h` | the same as `sw/ri/` |
 | `sw/OpenVG-CTS/` | Khronos Group, [Apache License 2.0](https://github.com/KhronosGroup/OpenVG-CTS/blob/main/LICENSE); the notice at the top of the source files is older |
-| `sw/cts.old/` | the same; a part of the folder `1.1_CTS`, in which `app.h` and `driver.c` in `generation/source` have been changed so that they work with current compilers |
 | `docs/openvg_1_1_spec.*` | Khronos Group; the header files printed in it have a permissive licence |
 | `syn/lib/` | made by [OpenRAM](https://github.com/VLSIDA/OpenRAM) (BSD 3-Clause) from its FreePDK45 kit (Apache 2.0) |
 

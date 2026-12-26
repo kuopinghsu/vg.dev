@@ -34,10 +34,6 @@ __pycache__/
 .venv/
 venv/
 
-# outputs of the old copy of the CTS
-sw/cts.old/data/output/
-sw/cts.old/data/results/
-
 # RI reference build artefacts
 sw/ri/build/
 
