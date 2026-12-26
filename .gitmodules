@@ -1,0 +1,4 @@
+[submodule "sw/OpenVG-CTS"]
+	path = sw/OpenVG-CTS
+	url = https://github.com/KhronosGroup/OpenVG-CTS.git
+	shallow = true
